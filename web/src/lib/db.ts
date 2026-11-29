@@ -229,6 +229,8 @@ create table if not exists pending_transactions (
   fingerprint text not null,
   status text not null default 'pending' check (status in ('pending','accepted','dismissed')),
   transaction_id text references transactions (id) on delete set null,
+  -- Swiped away in "Riwayat pembacaan"; the inbox and transactions are untouched.
+  log_hidden integer not null default 0,
   created_at text not null default ${NOW},
   unique (user_id, fingerprint)
 );
@@ -320,6 +322,8 @@ export function db(): DatabaseSync {
     throw new Error(`${DB_PATH} uses the old single-user layout. Move it away and restart; a new database is created automatically.`);
   }
   d.exec(SCHEMA);
+  const pendingCols = d.prepare("pragma table_info(pending_transactions)").all() as { name: string }[];
+  if (!pendingCols.some((c) => c.name === "log_hidden")) d.exec("alter table pending_transactions add column log_hidden integer not null default 0");
   // Start the reading log from the test-mode recordings made before it existed.
   d.exec(`insert or ignore into notification_reads (user_id, day, read, unread)
     select user_id, date(created_at, '+7 hours'), sum(parsed), sum(1 - parsed) from notification_samples
@@ -964,6 +968,31 @@ export function dismissPending(uid: string, id: string): number {
   return Number(
     db().prepare("update pending_transactions set status = 'dismissed', raw_text = null, raw_title = null where id = ? and user_id = ? and status = 'pending'").run(id, uid).changes,
   );
+}
+
+export interface HistoryRow {
+  id: string;
+  source: string;
+  type: "income" | "expense";
+  amount: number;
+  description: string | null;
+  occurred_date: string;
+  occurred_time: string | null;
+  status: "pending" | "accepted" | "dismissed";
+}
+
+/** Notifications read into transactions, newest first, whatever happened to them since. */
+export function notificationHistory(uid: string, limit = 30): HistoryRow[] {
+  return all(
+    `select id, source, type, amount, description, occurred_date, occurred_time, status from pending_transactions
+     where user_id = ? and log_hidden = 0 order by created_at desc limit ?`,
+    uid,
+    limit,
+  ) as unknown as HistoryRow[];
+}
+
+export function hideFromHistory(uid: string, id: string): number {
+  return Number(db().prepare("update pending_transactions set log_hidden = 1 where id = ? and user_id = ?").run(id, uid).changes);
 }
 
 export function addSample(uid: string, s: { package_name: string; title: string | null; text: string | null; parsed: boolean; posted_at: string | null }) {
