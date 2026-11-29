@@ -1,7 +1,7 @@
 "use client";
 
-import { Area, ComposedChart, Line, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis, Cell } from "recharts";
-import { formatRupiah, formatShort } from "@/lib/money";
+import { Area, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { formatRupiah } from "@/lib/money";
 import type { SeriesPoint } from "@/lib/finance";
 import { useReducedMotion } from "@/lib/motion";
 
@@ -67,27 +67,6 @@ export function CashFlowChart({ series, prevLabel, ariaLabel, showPrevious }: { 
           />
         </ComposedChart>
       </ResponsiveContainer>
-    </div>
-  );
-}
-
-export function CategoryDonut({ slices, total }: { slices: { name: string; amount: number }[]; total: number }) {
-  const reduceMotion = useReducedMotion();
-  return (
-    <div style={{ width: 104, height: 104, position: "relative", flex: "none" }} aria-hidden="true">
-      <PieChart width={104} height={104}>
-        <Pie data={slices} dataKey="amount" nameKey="name" innerRadius={33} outerRadius={47} startAngle={90} endAngle={-270} stroke="var(--sf)" strokeWidth={2} isAnimationActive={!reduceMotion} animationBegin={150} animationDuration={900} animationEasing="ease-out">
-          {slices.map((s, i) => (
-            <Cell key={s.name} fill={SLICE_COLORS[i % SLICE_COLORS.length]} />
-          ))}
-        </Pie>
-      </PieChart>
-      <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", textAlign: "center", lineHeight: 1.2 }}>
-        <div>
-          <div style={{ fontSize: 11, fontWeight: 600, color: "var(--mut)" }}>Keluar</div>
-          <div style={{ fontSize: 13, fontWeight: 800 }}>{formatShort(total)}</div>
-        </div>
-      </div>
     </div>
   );
 }

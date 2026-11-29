@@ -8,7 +8,7 @@ const SUPPORT = process.env.NEXT_PUBLIC_SUPPORT_EMAIL || "support@financer.my.id
 
 export default function PrivasiPage() {
   return (
-    <LegalPage title="Kebijakan Privasi" updated="27 November 2026">
+    <LegalPage title="Kebijakan Privasi" updated="29 November 2026">
       <p>
         Financer adalah aplikasi untuk mencatat keuangan pribadi, menabung untuk tujuan, dan bertanya ke AI Coach. Halaman ini menjelaskan data apa yang kami simpan, untuk apa,
         siapa saja yang ikut memprosesnya, dan apa hakmu. Kami mengikuti Undang-Undang Nomor 27 Tahun 2022 tentang Pelindungan Data Pribadi.
@@ -52,6 +52,7 @@ export default function PrivasiPage() {
         <li>Judul dan isi notifikasi dari aplikasi tersebut dikirim ke server Financer, dibaca menjadi jumlah, jenis (masuk/keluar), dan keterangan, lalu masuk ke &ldquo;Perlu dicek&rdquo;.</li>
         <li>Teks asli notifikasi dihapus begitu kamu menyimpan atau mengabaikan transaksinya.</li>
         <li>Kalau kamu menyalakan &ldquo;Rekam notifikasi (mode uji)&rdquo;, teks asli disimpan (maksimal 300 terbaru) sampai kamu menghapusnya atau mematikan mode itu.</li>
+        <li>Untuk &ldquo;Riwayat pembacaan&rdquo;, Financer menyimpan jumlah notifikasi yang dibaca per hari (berapa yang jadi transaksi dan berapa yang tidak), tanpa teksnya.</li>
         <li>Bisa dimatikan kapan saja di Profil, dan otomatis berhenti saat kamu keluar dari akun.</li>
       </ul>
 
