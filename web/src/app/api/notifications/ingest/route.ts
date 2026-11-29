@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { addPending, addSample, deviceByTokenHash, touchDevice } from "@/lib/db";
+import { addPending, addSample, countNotificationRead, deviceByTokenHash, touchDevice } from "@/lib/db";
 import { fingerprintSource, occurredAt } from "@/lib/notifications/ingest";
 import { parseNotification, sourceOf } from "@/lib/notifications/parse";
 import { makeLimiter } from "@/lib/server";
@@ -45,6 +45,7 @@ export async function POST(req: Request) {
   for (const n of parsed.data.notifications) {
     if (!sourceOf(n.packageName)) continue;
     const p = parseNotification(n);
+    countNotificationRead(device.user_id, occurredAt(n.postedAt).date, Boolean(p));
     if (device.recording) addSample(device.user_id, { package_name: n.packageName, title: n.title || null, text: n.text || null, parsed: Boolean(p), posted_at: n.postedAt ?? null });
     if (!p) continue;
     read++;

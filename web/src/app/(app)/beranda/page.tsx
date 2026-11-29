@@ -4,7 +4,8 @@ import { BellRing, Check, ChevronRight, CircleHelp, Pencil, PiggyBank, Plus, Spa
 import Link from "next/link";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { useApp } from "@/components/app-provider";
-import { CashFlowChart, CategoryDonut, SLICE_COLORS } from "@/components/charts";
+import { CashFlowChart, SLICE_COLORS } from "@/components/charts";
+import SpendingRing from "@/components/kokonutui/spending-ring";
 import { IPhoneCard } from "@/components/iphone-record";
 import { useShell } from "@/components/shell";
 import { Segmented } from "@/components/ui/controls";
@@ -80,6 +81,7 @@ export default function BerandaPage() {
   const series = useMemo(() => (dash ? cumulativeSeriesFromNet(dash.netByDay, period, today) : []), [dash, period, today]);
   const slices = useMemo(() => (dash ? slicesFromAmounts(dash.expenseByCategory, data.categories, 4) : []), [dash, data.categories]);
   const pcts = roundedPercents(slices.map((s) => s.amount));
+  const ringCategories = useMemo(() => slices.map((s, i) => ({ name: s.name, amount: s.amount, color: SLICE_COLORS[i % SLICE_COLORS.length] })), [slices]);
   const balance = dash?.recordedBalance ?? 0;
   const incomeNames = dash ? topNamesFromSlices(slicesFromAmounts(dash.incomeByCategory, data.categories, 2), 2) : [];
   const goals = sortGoals(data.goals);
@@ -350,20 +352,7 @@ export default function BerandaPage() {
           <h2 id="cat-title" className="sec">
             Ke mana uangmu {periodName}
           </h2>
-          <div className="row" style={{ gap: 16 }}>
-            <CategoryDonut slices={slices} total={cur.expense} />
-            <ul className="col sp" style={{ gap: 7, listStyle: "none", margin: 0, padding: 0 }}>
-              {slices.map((s, i) => (
-                <li key={s.name} className="row" style={{ gap: 8 }}>
-                  <i style={{ width: 10, height: 10, borderRadius: 3, background: SLICE_COLORS[i % SLICE_COLORS.length], flex: "none" }} aria-hidden="true" />
-                  <span className="s sp">{s.name}</span>
-                  <span className="s b num">
-                    {pcts[i]}%<span className="sr-only">, {formatRupiah(s.amount)}</span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
+          <SpendingRing categories={ringCategories} percents={pcts} />
           <p className="s">
             Paling banyak untuk <span className="b">{slices[0].name}</span>: <span className="b num">{formatRupiah(slices[0].amount)}</span>.
             {cur.income > 0 && cur.net < 0 ? " Pengeluaranmu sudah melebihi pemasukan." : ""}

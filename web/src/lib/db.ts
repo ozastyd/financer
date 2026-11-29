@@ -271,6 +271,17 @@ create table if not exists rating_prompts (
   asks integer not null default 0,
   last_asked_at text
 );
+
+-- How many notifications from supported apps were read each day (Jakarta
+-- calendar), and how many could not be turned into a transaction. Counts
+-- only; no notification text.
+create table if not exists notification_reads (
+  user_id text not null references users (id) on delete cascade,
+  day text not null,
+  read integer not null default 0,
+  unread integer not null default 0,
+  primary key (user_id, day)
+);
 `;
 
 const DEFAULT_CATEGORIES: [string, "income" | "expense", string, number][] = [
@@ -309,6 +320,11 @@ export function db(): DatabaseSync {
     throw new Error(`${DB_PATH} uses the old single-user layout. Move it away and restart; a new database is created automatically.`);
   }
   d.exec(SCHEMA);
+  // Start the reading log from the test-mode recordings made before it existed.
+  d.exec(`insert or ignore into notification_reads (user_id, day, read, unread)
+    select user_id, date(created_at, '+7 hours'), sum(parsed), sum(1 - parsed) from notification_samples
+    where not exists (select 1 from notification_reads)
+    group by user_id, date(created_at, '+7 hours')`);
   d.exec(`pragma user_version = ${SCHEMA_VERSION}`);
   globalForDb.__financerDb = d;
   return d;
@@ -958,6 +974,25 @@ export function addSample(uid: string, s: { package_name: string; title: string 
   db()
     .prepare("delete from notification_samples where user_id = ? and id not in (select id from notification_samples where user_id = ? order by created_at desc limit 300)")
     .run(uid, uid);
+}
+
+/** One more notification read on `day` (Jakarta), turned into a transaction or not. */
+export function countNotificationRead(uid: string, day: string, parsed: boolean) {
+  db()
+    .prepare(
+      `insert into notification_reads (user_id, day, read, unread) values (?, ?, ?, ?)
+       on conflict (user_id, day) do update set read = read + excluded.read, unread = unread + excluded.unread`
+    )
+    .run(uid, day, parsed ? 1 : 0, parsed ? 0 : 1);
+}
+
+/** Daily read counts from `from` (YYYY-MM-DD) on; days without any are left out. */
+export function notificationReads(uid: string, from: string) {
+  return all("select day, read, unread from notification_reads where user_id = ? and day >= ? order by day", uid, from) as unknown as {
+    day: string;
+    read: number;
+    unread: number;
+  }[];
 }
 
 export function listSamples(uid: string) {

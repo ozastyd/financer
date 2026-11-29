@@ -1,6 +1,6 @@
 "use client";
 
-import { BellRing, BellPlus, ChevronRight, Copy, ScrollText, Unplug } from "lucide-react";
+import { BellRing, BellPlus, ChartLine, ChevronRight, Copy, ScrollText, Unplug } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApp } from "./app-provider";
@@ -9,6 +9,7 @@ import { Spinner } from "./ui/controls";
 import { Sheet } from "./ui/sheet";
 import { toAppError } from "@/lib/errors";
 import { IPhoneRecord } from "./iphone-record";
+import MetricCard, { type MetricPoint } from "./kokonutui/metric-card";
 import { type NativeStatus, nativeApp } from "@/lib/native";
 import { SOURCES } from "@/lib/notifications/parse";
 import { api } from "@/lib/store/local";
@@ -36,6 +37,7 @@ export function AutoRecord() {
   const [device, setDevice] = useState<Device | null>(null);
   const [busy, setBusy] = useState(false);
   const [samplesOpen, setSamplesOpen] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
   const askedNotifications = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -192,6 +194,16 @@ export function AutoRecord() {
               <ChevronRight size={18} aria-hidden="true" />
             </button>
           )}
+          <button type="button" className="menu-item" onClick={() => setLogOpen(true)}>
+            <span className="icb" aria-hidden="true">
+              <ChartLine size={20} />
+            </span>
+            <span className="col sp" style={{ gap: 0 }}>
+              <span className="t">Riwayat pembacaan</span>
+              <span className="s mut">Berapa notifikasi yang dibaca tiap hari</span>
+            </span>
+            <ChevronRight size={18} aria-hidden="true" />
+          </button>
           <button type="button" role="switch" aria-checked={device?.recording ?? false} className="menu-item" onClick={() => void setRecording(!device?.recording)}>
             <span className="icb" aria-hidden="true">
               <ScrollText size={20} />
@@ -222,6 +234,7 @@ export function AutoRecord() {
         </div>
       )}
       <SamplesSheet open={samplesOpen} onOpenChange={setSamplesOpen} />
+      <ReadLogSheet open={logOpen} onOpenChange={setLogOpen} />
     </section>
   );
 }
@@ -296,6 +309,48 @@ function SamplesSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
           Hapus rekaman
         </button>
       </div>
+    </Sheet>
+  );
+}
+
+/** Notifications from supported apps read per day, as a chart with the previous period behind it. */
+function ReadLogSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+  const [days, setDays] = useState<MetricPoint[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reload each time it opens
+    setFailed(false);
+    api<{ days: { date: string; read: number; unread: number }[] }>("/api/notifications/log")
+      .then((r) => setDays(r.days.map((d) => ({ date: d.date, parts: [d.read, d.unread] }))))
+      .catch(() => setFailed(true));
+  }, [open]);
+  const empty = days !== null && days.every((d) => d.parts[0] + d.parts[1] === 0);
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange} title="Riwayat pembacaan" subtitle="Notifikasi dari aplikasi bank dan e-wallet yang didukung">
+      {failed ? (
+        <p className="s mut">Gagal memuat. Tutup lalu buka lagi.</p>
+      ) : !days ? (
+        <p className="s mut">Memuat…</p>
+      ) : empty ? (
+        <p className="s mut">Belum ada notifikasi yang dibaca. Riwayatnya muncul di sini setelah notifikasi transaksi pertama masuk.</p>
+      ) : (
+        <>
+          <MetricCard
+            className="border-0 bg-transparent p-0"
+            data={days}
+            defaultPeriod={14}
+            label="Notifikasi dibaca"
+            periods={[7, 14, 30]}
+            segments={["Jadi transaksi", "Tidak terbaca"]}
+            trend="neutral"
+          />
+          <p className="s mut pretty" style={{ marginTop: 12 }}>
+            &ldquo;Tidak terbaca&rdquo; biasanya promo atau info akun. Kalau ada transaksi yang terlewat, nyalakan Rekam notifikasi supaya teksnya bisa kami cek.
+          </p>
+        </>
+      )}
     </Sheet>
   );
 }

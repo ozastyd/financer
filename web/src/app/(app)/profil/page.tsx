@@ -1,7 +1,6 @@
 "use client";
 
-import { Bell, BellRing, ChevronRight, Compass, Download, KeyRound, LifeBuoy, LogOut, Pencil, ShieldCheck, Trash2 } from "lucide-react";
-import Link from "next/link";
+import { Bell, BellRing, ChevronRight, Compass, Download, KeyRound, LifeBuoy, LogOut, Mail, Pencil, ShieldCheck, Trash2, UserRound, Wallet } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useApp } from "@/components/app-provider";
@@ -17,6 +16,7 @@ import { formatRupiah } from "@/lib/money";
 import { EXPERIENCE, OCCUPATIONS, labelOf } from "@/lib/options";
 import { disconnectThisPhone } from "@/lib/native";
 import { api } from "@/lib/store/local";
+import { type StackPage, StackPanel } from "@/components/kokonutui/stack-panel";
 import SwitchButton from "@/components/kokonutui/switch-button";
 import { useResolvedTheme, useTheme } from "@/lib/theme";
 import { queueTour } from "@/lib/tour";
@@ -40,6 +40,100 @@ export default function ProfilPage() {
   const fp = data.financial;
   const name = up?.display_name ?? session?.email.split("@")[0] ?? "";
   const close = () => setSheet(null);
+
+  const accountPages: Record<string, StackPage> = {
+    akun: {
+      title: "Pengaturan",
+      sections: [
+        {
+          rows: [
+            ...(fp
+              ? [{ id: "keuangan", label: "Profil keuangan", icon: <Wallet size={20} />, to: "keuangan" }]
+              : []),
+            { id: "akun", label: "Akun", icon: <UserRound size={20} />, to: "akun-detail" },
+            { id: "data", label: "Data & privasi", icon: <ShieldCheck size={20} />, to: "data" },
+            { id: "bantuan", label: "Bantuan", icon: <LifeBuoy size={20} />, to: "bantuan" },
+          ],
+        },
+      ],
+    },
+    keuangan: {
+      title: "Profil keuangan",
+      sections: [
+        {
+          rows: fp
+            ? [
+                { id: "income", label: "Pemasukan per bulan", detail: formatRupiah(fp.monthly_income + fp.additional_income) },
+                { id: "expenses", label: "Pengeluaran rutin", detail: formatRupiah(fp.monthly_expenses) },
+                { id: "savings", label: "Tabungan awal", detail: formatRupiah(fp.current_savings) },
+                { id: "debt", label: "Utang", detail: formatRupiah(fp.existing_debt) },
+              ]
+            : [],
+          footer: "Dipakai Coach untuk saran yang sesuai kondisimu.",
+        },
+        {
+          rows: [{ id: "onboarding", label: "Ubah jawaban onboarding", icon: <Pencil size={20} />, onSelect: () => router.push("/onboarding") }],
+        },
+      ],
+    },
+    "akun-detail": {
+      title: "Akun",
+      sections: [
+        {
+          rows: [
+            {
+              id: "nama",
+              label: "Nama",
+              icon: <Pencil size={20} />,
+              detail: name,
+              trailing: <ChevronRight size={18} aria-hidden="true" className="-mr-1 shrink-0 text-[var(--mut)]" />,
+              onSelect: () => setSheet("name"),
+            },
+            { id: "email", label: "Email", icon: <Mail size={20} />, detail: session?.email },
+            { id: "sandi", label: "Ganti kata sandi", icon: <KeyRound size={20} />, onSelect: () => setSheet("password") },
+          ],
+        },
+      ],
+    },
+    data: {
+      title: "Data & privasi",
+      sections: [
+        {
+          rows: [{ id: "unduh", label: "Unduh data saya", icon: <Download size={20} />, href: "/api/account/export", download: true }],
+          footer: "File CSV, bisa dibuka di Excel atau Google Sheets.",
+        },
+        {
+          rows: [{ id: "privasi", label: "Kebijakan Privasi", icon: <ShieldCheck size={20} />, onSelect: () => router.push("/privasi") }],
+          footer: "Datamu hanya bisa dibuka oleh akunmu.",
+        },
+        {
+          rows: [{ id: "hapus", label: "Hapus akun", icon: <Trash2 size={20} />, tone: "danger", onSelect: () => setSheet("delete") }],
+        },
+      ],
+    },
+    bantuan: {
+      title: "Bantuan",
+      sections: [
+        {
+          rows: [
+            {
+              id: "tur",
+              label: "Tur singkat aplikasi",
+              icon: <Compass size={20} />,
+              onSelect: () => {
+                queueTour();
+                router.push("/beranda");
+              },
+            },
+            ...(SUPPORT_EMAIL
+              ? [{ id: "kontak", label: "Hubungi kami", icon: <Mail size={20} />, href: `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("Bantuan Financer")}` }]
+              : []),
+          ],
+          footer: SUPPORT_EMAIL ? `Kami balas lewat email ke ${SUPPORT_EMAIL}.` : undefined,
+        },
+      ],
+    },
+  };
 
   return (
     <main className="scr safe" style={{ gap: 14 }}>
@@ -83,95 +177,8 @@ export default function ProfilPage() {
         </div>
       </section>
 
-      {fp && (
-        <section className="col" style={{ gap: 8 }} aria-labelledby="p-money">
-          <h2 id="p-money" className="sec">
-            Profil keuangan
-          </h2>
-          <dl className="tx-facts">
-            <div>
-              <dt>Pemasukan per bulan</dt>
-              <dd className="num">{formatRupiah(fp.monthly_income + fp.additional_income)}</dd>
-            </div>
-            <div>
-              <dt>Pengeluaran rutin</dt>
-              <dd className="num">{formatRupiah(fp.monthly_expenses)}</dd>
-            </div>
-            <div>
-              <dt>Tabungan awal</dt>
-              <dd className="num">{formatRupiah(fp.current_savings)}</dd>
-            </div>
-            <div>
-              <dt>Utang</dt>
-              <dd className="num">{formatRupiah(fp.existing_debt)}</dd>
-            </div>
-          </dl>
-          <Link className="lnk" href="/onboarding" style={{ minHeight: 44 }}>
-            Ubah jawaban onboarding
-            <ChevronRight size={16} aria-hidden="true" />
-          </Link>
-        </section>
-      )}
-
-      <section className="col" style={{ gap: 8 }} aria-labelledby="p-account">
-        <h2 id="p-account" className="sec">
-          Akun & data
-        </h2>
-        <div className="menu">
-          <button type="button" className="menu-item" onClick={() => setSheet("password")}>
-            <span className="icb" aria-hidden="true">
-              <KeyRound size={20} />
-            </span>
-            <span className="t sp">Ganti kata sandi</span>
-            <ChevronRight size={18} aria-hidden="true" />
-          </button>
-          <a className="menu-item" href="/api/account/export" download>
-            <span className="icb" aria-hidden="true">
-              <Download size={20} />
-            </span>
-            <span className="col sp" style={{ gap: 0 }}>
-              <span className="t">Unduh data saya</span>
-              <span className="s mut">File CSV, bisa dibuka di Excel atau Google Sheets</span>
-            </span>
-          </a>
-          <button
-            type="button"
-            className="menu-item"
-            onClick={() => {
-              queueTour();
-              router.push("/beranda");
-            }}
-          >
-            <span className="icb" aria-hidden="true">
-              <Compass size={20} />
-            </span>
-            <span className="col sp" style={{ gap: 0 }}>
-              <span className="t">Tur singkat aplikasi</span>
-              <span className="s mut">Kenalan lagi dengan tombol dan menu utama</span>
-            </span>
-            <ChevronRight size={18} aria-hidden="true" />
-          </button>
-          <Link className="menu-item" href="/privasi">
-            <span className="icb" aria-hidden="true">
-              <ShieldCheck size={20} />
-            </span>
-            <span className="t sp">Kebijakan Privasi</span>
-            <ChevronRight size={18} aria-hidden="true" />
-          </Link>
-          {SUPPORT_EMAIL && (
-            <a className="menu-item" href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("Bantuan Financer")}`}>
-              <span className="icb" aria-hidden="true">
-                <LifeBuoy size={20} />
-              </span>
-              <span className="col sp" style={{ gap: 0 }}>
-                <span className="t">Bantuan</span>
-                <span className="s mut" style={{ overflowWrap: "anywhere" }}>
-                  {SUPPORT_EMAIL}
-                </span>
-              </span>
-            </a>
-          )}
-        </div>
+      <section className="col" style={{ gap: 8 }} aria-label="Pengaturan">
+        <StackPanel pages={accountPages} root="akun" historyKey="profilPanel" />
       </section>
 
       <AutoRecord />
@@ -194,13 +201,6 @@ export default function ProfilPage() {
         Keluar
       </button>
 
-      <p className="s mut" style={{ textAlign: "center" }}>
-        Datamu hanya bisa dibuka oleh akunmu.
-      </p>
-      <button className="lnk danger-text" type="button" style={{ alignSelf: "center", minHeight: 44 }} onClick={() => setSheet("delete")}>
-        <Trash2 size={16} aria-hidden="true" />
-        Hapus akun
-      </button>
 
       <NameSheet open={sheet === "name"} onClose={close} current={name} />
       <PasswordSheet open={sheet === "password"} onClose={close} />
