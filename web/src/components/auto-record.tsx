@@ -1,6 +1,6 @@
 "use client";
 
-import { BellRing, BellPlus, ChartLine, ChevronRight, Copy, ScrollText, Unplug } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, BellRing, BellPlus, ChevronRight, History, Copy, ScrollText, Unplug } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApp } from "./app-provider";
@@ -9,8 +9,10 @@ import { Spinner } from "./ui/controls";
 import { Sheet } from "./ui/sheet";
 import { toAppError } from "@/lib/errors";
 import { IPhoneRecord } from "./iphone-record";
-import MetricCard, { type MetricPoint } from "./kokonutui/metric-card";
+import NotificationStack, { type StackNotification } from "./kokonutui/notification-stack";
 import { type NativeStatus, nativeApp } from "@/lib/native";
+import { relativeDayLabel } from "@/lib/date";
+import { formatRupiah } from "@/lib/money";
 import { SOURCES } from "@/lib/notifications/parse";
 import { api } from "@/lib/store/local";
 
@@ -196,11 +198,11 @@ export function AutoRecord() {
           )}
           <button type="button" className="menu-item" onClick={() => setLogOpen(true)}>
             <span className="icb" aria-hidden="true">
-              <ChartLine size={20} />
+              <History size={20} />
             </span>
             <span className="col sp" style={{ gap: 0 }}>
               <span className="t">Riwayat pembacaan</span>
-              <span className="s mut">Berapa notifikasi yang dibaca tiap hari</span>
+              <span className="s mut">Notifikasi transaksi yang sudah dibaca</span>
             </span>
             <ChevronRight size={18} aria-hidden="true" />
           </button>
@@ -313,42 +315,89 @@ function SamplesSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
   );
 }
 
-/** Notifications from supported apps read per day, as a chart with the previous period behind it. */
+interface HistoryItem {
+  id: string;
+  source: string;
+  type: "income" | "expense";
+  amount: number;
+  description: string | null;
+  occurred_date: string;
+  occurred_time: string | null;
+  status: "pending" | "accepted" | "dismissed";
+}
+
+const STATUS_TAG = {
+  pending: { label: "Perlu dicek", tone: "amb" },
+  accepted: { label: "Dicatat", tone: "pri" },
+  dismissed: { label: "Diabaikan", tone: "mut" },
+} as const;
+
+const appLabel = (source: string) => SOURCES.find((s) => s.source === source)?.label ?? source;
+
+function toCard(item: HistoryItem): StackNotification {
+  const income = item.type === "income";
+  return {
+    id: item.id,
+    app: appLabel(item.source),
+    title: `${income ? "+" : "−"}${formatRupiah(item.amount)}`,
+    body: item.description || (income ? "Uang masuk" : "Uang keluar"),
+    time: [relativeDayLabel(item.occurred_date), item.occurred_time].filter(Boolean).join(" · "),
+    tag: STATUS_TAG[item.status],
+    icon: (
+      <span className="icb" style={income ? { background: "var(--pris)", color: "var(--onpris)" } : undefined}>
+        {income ? <ArrowDownLeft size={20} /> : <ArrowUpRight size={20} />}
+      </span>
+    ),
+  };
+}
+
+/** The latest bank and e-wallet notifications read into transactions, as a swipeable stack. */
 function ReadLogSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const [days, setDays] = useState<MetricPoint[] | null>(null);
+  const toast = useToast();
+  const [log, setLog] = useState<{ items: HistoryItem[]; week: { read: number; unread: number } } | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!open) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reload each time it opens
     setFailed(false);
-    api<{ days: { date: string; read: number; unread: number }[] }>("/api/notifications/log")
-      .then((r) => setDays(r.days.map((d) => ({ date: d.date, parts: [d.read, d.unread] }))))
+    setLog(null);
+    api<{ items: HistoryItem[]; week: { read: number; unread: number } }>("/api/notifications/log")
+      .then(setLog)
       .catch(() => setFailed(true));
   }, [open]);
-  const empty = days !== null && days.every((d) => d.parts[0] + d.parts[1] === 0);
+  const pending = log?.items.filter((i) => i.status === "pending").length ?? 0;
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange} title="Riwayat pembacaan" subtitle="Notifikasi dari aplikasi bank dan e-wallet yang didukung">
       {failed ? (
         <p className="s mut">Gagal memuat. Tutup lalu buka lagi.</p>
-      ) : !days ? (
+      ) : !log ? (
         <p className="s mut">Memuat…</p>
-      ) : empty ? (
-        <p className="s mut">Belum ada notifikasi yang dibaca. Riwayatnya muncul di sini setelah notifikasi transaksi pertama masuk.</p>
+      ) : log.items.length === 0 ? (
+        <p className="s mut pretty">Belum ada notifikasi transaksi yang dibaca. Riwayatnya muncul di sini setelah notifikasi pertama masuk.</p>
       ) : (
         <>
-          <MetricCard
-            className="border-0 bg-transparent p-0"
-            data={days}
-            defaultPeriod={14}
-            label="Notifikasi dibaca"
-            periods={[7, 14, 30]}
-            segments={["Jadi transaksi", "Tidak terbaca"]}
-            trend="neutral"
+          {log.week.read + log.week.unread > 0 && (
+            <p className="s mut pretty" style={{ marginBottom: 8 }}>
+              7 hari terakhir: {log.week.read} jadi transaksi, {log.week.unread} bukan transaksi (biasanya promo atau info akun).
+            </p>
+          )}
+          <NotificationStack
+            emptyText="Riwayat sudah bersih. Transaksinya tetap tersimpan."
+            label="Terakhir dibaca"
+            notifications={log.items.map(toCard)}
+            onDismiss={(id) => {
+              api(`/api/notifications/log?id=${encodeURIComponent(id)}`, "DELETE").catch((e) => toast.error(toAppError(e).message));
+            }}
           />
           <p className="s mut pretty" style={{ marginTop: 12 }}>
-            &ldquo;Tidak terbaca&rdquo; biasanya promo atau info akun. Kalau ada transaksi yang terlewat, nyalakan Rekam notifikasi supaya teksnya bisa kami cek.
+            Geser kartu ke samping untuk menghapusnya dari riwayat. Transaksinya tidak ikut terhapus.
           </p>
+          {pending > 0 && (
+            <Link className="btn" href="/perlu-dicek" style={{ marginTop: 12 }} onClick={() => onOpenChange(false)}>
+              Cek {pending} transaksi
+            </Link>
+          )}
         </>
       )}
     </Sheet>
