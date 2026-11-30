@@ -7,6 +7,7 @@ import { Spinner } from "@/components/ui/controls";
 import { fallbackReply, suggestQuestions, summaryFromDashboard } from "@/lib/coach";
 import AICitations from "@/components/kokonutui/ai-citations";
 import AIToolCalls, { type ToolCallItem } from "@/components/kokonutui/ai-tool-calls";
+import { LookupList } from "@/components/coach-lookup-list";
 import {
   type CoachSource,
   type CoachStep,
@@ -31,7 +32,13 @@ const STEP_LABELS = {
 } as const;
 
 /** The Coach's steps (web searches, looks in the records) as rows for the tool-call list. */
-const toCalls = (steps: CoachStep[]): ToolCallItem[] => steps.map((s) => ({ ...s, ...STEP_LABELS[s.tool] }));
+const toCalls = (steps: CoachStep[]): ToolCallItem[] =>
+  steps.map(({ items, total, ...s }) => ({
+    ...s,
+    ...STEP_LABELS[s.tool],
+    // A records lookup opens to show which transactions the Coach read.
+    ...(items && items.length > 0 ? { details: <LookupList items={items} total={total} />, detailsLabel: "Lihat transaksinya" } : {}),
+  }));
 
 /** Sources saved before they were numbered get their list position. */
 const numbered = (sources: CoachSource[]) => sources.map((s, i) => ({ ...s, id: s.id ?? String(i + 1) }));

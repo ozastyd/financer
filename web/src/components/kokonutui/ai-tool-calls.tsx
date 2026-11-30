@@ -53,6 +53,10 @@ export interface ToolCallItem {
   /** When it started (Date.now()), for the live timer while it runs. */
   startedAt?: number;
   icon?: ReactNode;
+  /** Extra detail (e.g. the records read) shown when a finished call is opened. */
+  details?: ReactNode;
+  /** Label for opening the details, e.g. "Lihat transaksinya". */
+  detailsLabel?: string;
 }
 
 export interface AIToolCallsProps {
@@ -264,6 +268,9 @@ function IconStack({ calls, still }: { calls: ToolCallItem[]; still: boolean }) 
 function CallRow({ call, elapsed }: { call: ToolCallItem; elapsed?: number }) {
   const running = !ended(call.state);
   const error = failed(call.state);
+  const [open, setOpen] = useState(false);
+  const detailsId = useId();
+  const expandable = !running && !error && Boolean(call.details);
   let trailing: ReactNode = call.result;
   if (running) trailing = elapsed === undefined ? null : seconds(elapsed);
   else if (error) trailing = call.error ?? call.result ?? (call.state === "output-denied" ? "Ditolak" : "Gagal");
@@ -275,7 +282,14 @@ function CallRow({ call, elapsed }: { call: ToolCallItem; elapsed?: number }) {
       initial={{ height: 0, opacity: 0, filter: "blur(3px)" }}
       transition={{ ...IOS_SMOOTH, opacity: IOS_FADE, filter: IOS_FADE }}
     >
-      <div className="flex items-start gap-2 py-1.5 text-[14px]">
+      <CallHead
+        aria-controls={expandable ? detailsId : undefined}
+        aria-expanded={expandable ? open : undefined}
+        aria-label={expandable ? `${call.done ?? runningLabel(call)}, ${call.result ?? ""}. ${open ? "Tutup" : (call.detailsLabel ?? "Lihat detail")}` : undefined}
+        className={cn("flex w-full items-start gap-2 py-1.5 text-left text-[14px]", expandable && "-mx-2 min-h-11 rounded-xl px-2 transition-colors hover:bg-[var(--sf2)]")}
+        expandable={expandable}
+        onClick={() => setOpen((o) => !o)}
+      >
         <ToolIcon className={cn("mt-[3px] size-4 shrink-0", error ? "text-[var(--red)]" : inkFor(call.tool))} tool={call.tool} />
         <div className="min-w-0 flex-1">
           <p className={running ? "text-[var(--ink)]" : "text-[var(--mut)]"}>{running ? runningLabel(call) : (call.done ?? runningLabel(call))}</p>
@@ -295,8 +309,38 @@ function CallRow({ call, elapsed }: { call: ToolCallItem; elapsed?: number }) {
             </motion.span>
           </AnimatePresence>
         </span>
-      </div>
+        {expandable ? (
+          <ChevronRight
+            aria-hidden="true"
+            className={cn("mt-[3px] size-4 shrink-0 text-[var(--ctl)] transition-transform duration-[450ms] ease-[var(--ease-ios)]", open && "rotate-90")}
+          />
+        ) : null}
+      </CallHead>
+      <AnimatePresence initial={false}>
+        {expandable && open ? (
+          <motion.div
+            animate={{ height: "auto", opacity: 1 }}
+            className="overflow-hidden"
+            exit={{ height: 0, opacity: 0, transition: { ...IOS_SMOOTH, duration: 0.3, opacity: IOS_EXIT } }}
+            id={detailsId}
+            initial={{ height: 0, opacity: 0 }}
+            transition={{ ...IOS_SMOOTH, opacity: IOS_FADE }}
+          >
+            {call.details}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </motion.li>
+  );
+}
+
+/** The row header: a button when the call has details to open, plain otherwise. */
+function CallHead({ expandable, children, ...rest }: { expandable: boolean; children: ReactNode } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  if (!expandable) return <div className={rest.className}>{children}</div>;
+  return (
+    <button type="button" {...rest}>
+      {children}
+    </button>
   );
 }
 
