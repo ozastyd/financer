@@ -7,23 +7,16 @@ import { useState } from "react";
 import { useApp } from "@/components/app-provider";
 import { ContributionSheet, GoalFormSheet, type MoneyKind, RhythmSheet } from "@/components/goal-sheets";
 import { useToast } from "@/components/toast";
-import { AnimatedRupiah } from "@/components/ui/animated-number";
+import { AnimatedMoney } from "@/components/ui/animated-number";
 import { Spinner } from "@/components/ui/controls";
 import { GoalIcon } from "@/components/ui/icons";
 import { ProgressRing } from "@/components/ui/progress";
 import { diffDays, formatLongDate, formatMonthYear, monthsBetween } from "@/lib/date";
 import { toAppError } from "@/lib/errors";
 import { estimateCompletion, goalProgress, goalRemaining, monthStatus, monthsUntil, requiredMonthly, targetPassed } from "@/lib/goals";
-import { formatPercent, formatRupiah } from "@/lib/money";
+import { formatMoney, formatPercent, shortMoney } from "@/lib/money";
 import { useGoalContributions } from "@/lib/queries";
 import type { Contribution } from "@/lib/types";
-
-function shortRupiah(n: number): string {
-  const a = Math.abs(n);
-  if (a >= 1_000_000) return `Rp${(a / 1_000_000).toLocaleString("id-ID", { maximumFractionDigits: 1 })} jt`;
-  if (a >= 1_000) return `Rp${Math.round(a / 1_000).toLocaleString("id-ID")} rb`;
-  return formatRupiah(a);
-}
 
 const ENTRY_LABEL: Record<Contribution["kind"], string> = { deposit: "Setoran", withdrawal: "Penarikan", spend: "Dipakai" };
 
@@ -77,11 +70,11 @@ export default function GoalDetailPage() {
   const open = (kind: MoneyKind, item?: Contribution) => setMoney({ open: true, kind, item });
 
   let rhythmTitle = "Atur ritme nabung";
-  let rhythmSub = goal.target_date && onTime ? `Biar tepat ${formatMonthYear(goal.target_date)}: ${formatRupiah(onTime)} per bulan.` : "Tentukan berapa yang mau disisihkan tiap bulan.";
+  let rhythmSub = goal.target_date && onTime ? `Biar tepat ${formatMonthYear(goal.target_date)}: ${formatMoney(onTime)} per bulan.` : "Tentukan berapa yang mau disisihkan tiap bulan.";
   if (plan) {
-    rhythmTitle = `Ritme ${formatRupiah(plan)} / bulan`;
+    rhythmTitle = `Ritme ${formatMoney(plan)} / bulan`;
     const parts: string[] = [];
-    if (month) parts.push(month.done ? "Bulan ini sudah aman" : month.first ? `Mulai dengan ${shortRupiah(month.left)} bulan ini` : `Bulan ini kurang ${shortRupiah(month.left)}`);
+    if (month) parts.push(month.done ? "Bulan ini sudah aman" : month.first ? `Mulai dengan ${shortMoney(month.left)} bulan ini` : `Bulan ini kurang ${shortMoney(month.left)}`);
     if (estimate) parts.push(`selesai ${formatMonthYear(estimate.date)}`);
     rhythmSub = parts.join(" · ");
     if (parts.length) rhythmSub = rhythmSub.charAt(0).toUpperCase() + rhythmSub.slice(1) + ".";
@@ -132,18 +125,18 @@ export default function GoalDetailPage() {
               <GoalIcon icon={goal.category} size={56} />
             </span>
           </ProgressRing>
-          <AnimatedRupiah className="big" style={{ fontSize: 34 }} value={done ? goal.target_amount : goal.current_amount} />
+          <AnimatedMoney className="big" style={{ fontSize: 34 }} value={done ? goal.target_amount : goal.current_amount} />
           {done ? (
             <p className="s mut num" style={{ textAlign: "center" }}>
-              {spent > 0 ? `${formatRupiah(spent)} sudah dipakai${goal.current_amount > 0 ? ` · sisa ${formatRupiah(goal.current_amount)}` : ""}` : "terkumpul penuh"}
+              {spent > 0 ? `${formatMoney(spent)} sudah dipakai${goal.current_amount > 0 ? ` · sisa ${formatMoney(goal.current_amount)}` : ""}` : "terkumpul penuh"}
             </p>
           ) : (
             <>
               <p className="s mut num" style={{ textAlign: "center" }}>
-                dari {formatRupiah(goal.target_amount)} · {formatPercent(pct)}
+                dari {formatMoney(goal.target_amount)} · {formatPercent(pct)}
                 {goal.target_date && !late ? ` · target ${formatMonthYear(goal.target_date)}` : ""}
               </p>
-              <p className="t b num">Kurang {formatRupiah(remaining)} lagi</p>
+              <p className="t b num">Kurang {formatMoney(remaining)} lagi</p>
             </>
           )}
           {paused && <span className="tag neu">Sedang dijeda</span>}
@@ -167,7 +160,7 @@ export default function GoalDetailPage() {
               {spent > 0 && goal.current_amount === 0 ? "Tujuan terwujud!" : "Tujuan tercapai!"}
             </h2>
             <p className="s pretty">
-              {formatRupiah(goal.target_amount)} terkumpul
+              {formatMoney(goal.target_amount)} terkumpul
               {took ? ` dalam ${took}` : ""}
               {deposits > 0 ? ` lewat ${deposits} setoran` : ""}.{spent > 0 && goal.current_amount === 0 ? " Uangnya sudah dipakai sesuai rencana." : ""}
             </p>
@@ -200,7 +193,7 @@ export default function GoalDetailPage() {
             ) : (
               <button className="btn" type="button" onClick={() => open("deposit")}>
                 <ArrowDownToLine size={20} aria-hidden="true" />
-                {month && !month.done ? `Setor ${shortRupiah(month.left)} bulan ini` : "Setor"}
+                {month && !month.done ? `Setor ${shortMoney(month.left)} bulan ini` : "Setor"}
               </button>
             )}
             {goal.current_amount > 0 && (
@@ -258,7 +251,7 @@ export default function GoalDetailPage() {
                       </span>
                       <span className={`t b num${plus ? " pos" : ""}`}>
                         {plus ? "+" : "−"}
-                        {formatRupiah(c.amount)}
+                        {formatMoney(c.amount)}
                       </span>
                     </button>
                   </li>

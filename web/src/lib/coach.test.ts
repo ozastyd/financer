@@ -68,3 +68,47 @@ describe("suggestQuestions", () => {
     expect(new Set(qs).size).toBe(3);
   });
 });
+
+import { coachCurrencyNote, summaryForModel } from "./coach";
+
+describe("Coach in another main currency", () => {
+  const data = {
+    financial: { ...EMPTY_FINANCIAL_PROFILE, monthly_income: 400_000, monthly_expenses: 300_000, current_savings: 100_000, onboarding_completed: true },
+    categories: [
+      { id: "pay", name: "Gaji", type: "income" as const, icon: "gaji", sort_order: 1 },
+      { id: "food", name: "Makan & minum", type: "expense" as const, icon: "makan", sort_order: 1 },
+    ],
+    transactions: [
+      { id: "1", type: "income" as const, category_id: "pay", amount: 400_000, description: null, transaction_date: "2026-11-01", created_at: "2026-11-01T00:00:00Z" },
+      { id: "2", type: "expense" as const, category_id: "food", amount: 6_740, description: null, transaction_date: "2026-11-10", created_at: "2026-11-10T00:00:00Z" },
+    ],
+    goals: [],
+  };
+  const summary = { ...buildFinancialSummary(data, "2026-11-14"), currency: "MYR" as const };
+
+  it("reads amounts in the main currency, in sen", () => {
+    expect(extractAmount("Aku mampu beli HP RM1.500 nggak?", "MYR")).toBe(150_000);
+    expect(extractAmount("laptop RM2,5 rb", "MYR")).toBe(250_000);
+    expect(extractAmount("kopi RM12,50", "MYR")).toBe(1_250);
+  });
+
+  it("answers without Rupiah", () => {
+    const r = fallbackReply("gimana keuanganku?", summary);
+    expect(r).toContain("RM67,40");
+    expect(r).not.toContain("Rp");
+  });
+
+  it("gives the model amounts in whole units with the currency named", () => {
+    const m = summaryForModel(summary) as { mata_uang: string; this_month: { expense: number; income: number }; profile: { monthly_income: number } };
+    expect(m.mata_uang).toBe("MYR");
+    expect(m.this_month.expense).toBe(67.4);
+    expect(m.this_month.income).toBe(4000);
+    expect(m.profile.monthly_income).toBe(4000);
+    expect(coachCurrencyNote("MYR")).toContain("RM1.500");
+    expect(coachCurrencyNote("IDR")).toContain("Rp1.500.000");
+  });
+
+  it("suggests starters in the main currency", () => {
+    expect(suggestQuestions({ ...summary, this_month: { ...summary.this_month, transactions: 0, top_expense_categories: [], free_to_spend: 0 } }).join(" ")).not.toContain("Rp");
+  });
+});

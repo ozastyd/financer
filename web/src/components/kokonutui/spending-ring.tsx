@@ -24,7 +24,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { formatRupiah } from "@/lib/money";
+import { formatMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
 
 const SIZE = 240;
@@ -368,7 +368,7 @@ export default function SpendingRing({
       {title && (
         <div className="flex items-baseline justify-between gap-4">
           <p className="m-0 text-[14px] text-[var(--mut)]">{title}</p>
-          <p className="num m-0 font-bold text-[14px]">{formatRupiah(total)}</p>
+          <p className="num m-0 font-bold text-[14px]">{formatMoney(total)}</p>
         </div>
       )}
 
@@ -378,7 +378,7 @@ export default function SpendingRing({
         aria-valuemin={1}
         aria-valuenow={selected + 1}
         aria-valuetext={
-          current ? `${current.name}, ${formatRupiah(current.amount)}, ${share}%` : ""
+          current ? `${current.name}, ${formatMoney(current.amount)}, ${share}%` : ""
         }
         className={cn(
           "relative mx-auto aspect-square w-full max-w-[240px] touch-pan-y select-none rounded-full outline-offset-4",
@@ -437,7 +437,7 @@ export default function SpendingRing({
               <span className="truncate">{current?.name}</span>
             </p>
             <p className="num m-0 mt-0.5 font-extrabold text-[20px] tracking-tight">
-              {current ? formatRupiah(current.amount) : ""}
+              {current ? formatMoney(current.amount) : ""}
             </p>
             <p className="num m-0 mt-0.5 text-[13px] text-[var(--mut)]">
               {share}% dari total

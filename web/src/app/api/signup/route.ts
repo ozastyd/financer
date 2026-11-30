@@ -33,7 +33,7 @@ export async function POST(req: Request) {
   let uid: string | null;
   try {
     uid = createUser(input.email, await hashPassword(input.password), (id) => {
-      if (input.onboarding) saveOnboarding(id, input.onboarding);
+      if (input.onboarding) saveOnboarding(id, input.onboarding, { newAccount: true });
       if (input.firstGoal) insertOwned("financial_goals", id, { id: newId(), ...input.firstGoal });
     });
   } catch (e) {

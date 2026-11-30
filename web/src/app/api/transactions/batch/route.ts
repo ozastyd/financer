@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { bad, parseBody } from "@/lib/api";
 import { deleteOwnedTransactions, getCategory, insertOwned, newId, tx } from "@/lib/db";
+import { type Resolved, fxUnavailableMessage, resolveAmount, withoutFlag } from "@/lib/convert";
+import { FxUnavailable } from "@/lib/fx";
 import { categoryError } from "@/lib/rules";
 import { transactionInput } from "@/lib/schemas";
 import { dbError, requireUser } from "@/lib/server";
@@ -20,10 +22,17 @@ export async function POST(req: Request) {
     const err = categoryError(getCategory(auth.uid, item.category_id), item.type);
     if (err) return bad(err);
   }
+  let money: Resolved[];
+  try {
+    money = await Promise.all(input.items.map((item) => resolveAmount(auth.uid, item)));
+  } catch (e) {
+    if (e instanceof FxUnavailable) return bad(fxUnavailableMessage(auth.uid), 503);
+    throw e;
+  }
   const ids = input.items.map(() => newId());
   try {
     tx(() => {
-      input.items.forEach((item, i) => insertOwned("transactions", auth.uid, { id: ids[i], ...item }));
+      input.items.forEach((item, i) => insertOwned("transactions", auth.uid, { id: ids[i], ...withoutFlag(item), ...money[i] }));
     });
   } catch (e) {
     return dbError(e);

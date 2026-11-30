@@ -2,7 +2,8 @@ import { formatMonthYear } from "./date";
 import type { Dashboard } from "./dashboard";
 import { type CategoryAmount, periodRange, recordedBalance, slicesFromAmounts, totals } from "./finance";
 import { estimateCompletion, goalProgress, goalRemaining } from "./goals";
-import { formatRupiah, formatShort } from "./money";
+import { CURRENCIES, type CurrencyCode, toMajor, toMinor } from "./currency";
+import { formatMoney as formatMoneyIn, formatShortMoney, idrStep, parseMoneyInput } from "./money";
 import type { Category, FinancialProfile, Goal, Transaction } from "./types";
 
 /**
@@ -11,6 +12,8 @@ import type { Category, FinancialProfile, Goal, Transaction } from "./types";
  */
 export interface FinancialSummary {
   today: string;
+  /** Main currency; every amount below is in its minor units. Rupiah when missing. */
+  currency?: CurrencyCode;
   has_onboarding: boolean;
   profile: {
     monthly_income: number;
@@ -112,6 +115,9 @@ export function summaryFromDashboard(
   };
 }
 
+/** Written by the model before its suggested next questions; never shown. */
+export const FOLLOW_UP_MARK = "[[lanjut]]";
+
 export const COACH_SYSTEM_PROMPT = `Kamu adalah AI Coach di aplikasi Financer untuk anak muda Indonesia (18–30 tahun).
 Gaya: bahasa Indonesia santai dan ramah (pakai "kamu"), singkat, jelas, tanpa istilah perbankan yang kaku. Jangan pernah mempermalukan pengguna.
 Kalau ditanya kamu model atau AI apa: jawab bahwa kamu AI Coach Financer yang memakai beberapa model AI dari penyedia pihak ketiga. Jangan menyebut nama atau versi model tertentu (misalnya GPT-4), karena kamu tidak tahu pasti model mana yang sedang menjawab.
@@ -121,21 +127,52 @@ Kamu menerima ringkasan data keuangan pengguna dalam JSON. Aturan angka:
 - Field yang kosong, null, 0, atau "belum_ada" artinya belum tercatat atau belum ada. Jangan pernah menganggapnya sebagai sesuatu yang sudah dimiliki pengguna. Contoh: emergency_fund_status null atau "belum_ada" berarti dana darurat belum ada atau belum diketahui.
 - Kalau data kurang untuk menjawab, bilang data apa yang perlu dicatat dulu.
 - Bedakan dengan jelas: angka tercatat (dari ringkasan), perkiraan (hasil hitunganmu), dan asumsi (misalnya "tanpa bunga").
-- Tulis rupiah seperti Rp1.500.000.
+- Tulis jumlah uang dalam mata uang utama pengguna, dengan format seperti contoh di catatan mata uang.
 
 Aturan jawaban:
 - Untuk pertanyaan "mampu beli nggak", beri salah satu: "Mampu", "Mampu, tapi hati-hati", atau "Belum disarankan sekarang", lalu dampaknya ke tujuan, alternatif, dan kapan jadi lebih aman.
 - Jangan menjanjikan imbal hasil investasi dan jangan merekomendasikan produk investasi tertentu. Kamu memberi edukasi finansial, bukan nasihat keuangan berlisensi.
-- Jawab maksimal 120 kata. Langsung ke inti, tanpa basa-basi pembuka atau penutup. Boleh pakai poin pendek dengan tanda "-". Jangan pakai tabel, heading, atau huruf tebal.`;
+- Jawab maksimal 120 kata. Langsung ke inti, tanpa basa-basi pembuka atau penutup. Boleh pakai poin pendek dengan tanda "-". Jangan pakai tabel, heading, atau huruf tebal.
+- Setelah jawaban, tulis satu baris berisi ${FOLLOW_UP_MARK} lalu 2–3 pertanyaan lanjutan yang kemungkinan ingin ditanyakan pengguna berikutnya, satu per baris diawali "- ". Tulis dari sudut pandang pengguna (pakai "aku"), maksimal 8 kata, nyambung dengan jawabanmu dan datanya, dan bisa kamu jawab. Jangan ulangi pertanyaan yang sudah dijawab. Bagian ini tidak dihitung dalam 120 kata dan tidak ditampilkan sebagai jawaban.`;
 
-const amountRe = /(?:rp\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d{1,2})?)\s*(jt|juta|rb|ribu|k)?\b/i;
+/**
+ * Splits a reply into the answer and the follow-up questions the model wrote
+ * after FOLLOW_UP_MARK. While streaming, anything from "[[" on is held back,
+ * so a half-written marker never flashes on screen.
+ */
+export function splitFollowUps(text: string): { body: string; followUps: string[] } {
+  const at = text.indexOf("[[");
+  if (at < 0) return { body: text, followUps: [] };
+  const body = text.slice(0, at).trimEnd();
+  const tail = text.slice(at);
+  const mark = tail.match(/^\[\[\s*lanjut\s*\]\]/i);
+  if (!mark) return { body, followUps: [] };
+  const seen = new Set<string>();
+  const followUps = tail
+    .slice(mark[0].length)
+    .split("\n")
+    .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").replace(/^["“']|["”']$/g, "").trim())
+    .filter((l) => l.length >= 4 && l.length <= 90 && !seen.has(l.toLowerCase()) && seen.add(l.toLowerCase()))
+    .slice(0, 3);
+  return { body, followUps };
+}
 
-/** Extracts the first rupiah amount from a question: "Rp15 juta", "15jt", "1.500.000", "500rb". */
-export function extractAmount(text: string): number | null {
+const amountRe = /(?:rp|rm|us\$|s\$|\$|€|£|¥)?\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d{1,2})?)\s*(jt|juta|rb|ribu|k)?\b/i;
+
+/**
+ * Extracts the first amount from a question, in minor units of `c`:
+ * "Rp15 juta", "15jt", "1.500.000", "500rb"; "RM1.500", "RM12,50", "RM2,5 rb".
+ */
+export function extractAmount(text: string, c: CurrencyCode = "IDR"): number | null {
   const m = text.match(amountRe);
   if (!m) return null;
   const unit = (m[2] ?? "").toLowerCase();
   const raw = m[1];
+  if (c !== "IDR") {
+    const mult = unit === "jt" || unit === "juta" ? 1_000_000 : unit === "rb" || unit === "ribu" || unit === "k" ? 1_000 : 0;
+    const minor = mult ? toMinor(Number(raw.replace(/\.(?=\d{3}\b)/g, "").replace(",", ".")) * mult, c) : parseMoneyInput(raw, c);
+    return minor && minor > 0 ? minor : null;
+  }
   let n: number;
   if (unit === "jt" || unit === "juta") n = Number(raw.replace(",", ".").replace(/\.(?=\d{3}\b)/g, "")) * 1_000_000;
   else if (unit === "rb" || unit === "ribu" || unit === "k") n = Number(raw.replace(/[.,]/g, "")) * 1_000;
@@ -149,35 +186,37 @@ export function extractAmount(text: string): number | null {
  * the user's own figures and simple arithmetic, labelled as such.
  */
 export function fallbackReply(question: string, s: FinancialSummary): string {
+  const c = s.currency ?? "IDR";
+  const formatMoney = (minor: number) => formatMoneyIn(minor, c);
   const lines: string[] = [];
   const goalSaved = s.goals.filter((g) => g.status !== "completed").reduce((a, g) => a + g.saved, 0);
   const available = s.recorded_balance - goalSaved;
-  const amount = /mampu|beli|afford|cicil/i.test(question) ? extractAmount(question) : null;
+  const amount = /mampu|beli|afford|cicil/i.test(question) ? extractAmount(question, c) : null;
 
   if (s.this_month.transactions === 0 && !s.profile) {
     return "Aku belum punya data untuk dihitung. Catat beberapa pemasukan dan pengeluaran dulu, nanti aku bisa bantu dengan angka yang nyata.";
   }
 
   if (amount) {
-    lines.push(`Hitungan cepat untuk ${formatRupiah(amount)} (angka tercatat, tanpa analisis AI):`);
-    lines.push(`• Dana yang bisa dipakai: ${formatRupiah(available)} (saldo tercatat ${formatRupiah(s.recorded_balance)} dikurangi tabungan tujuan ${formatRupiah(goalSaved)}).`);
+    lines.push(`Hitungan cepat untuk ${formatMoney(amount)} (angka tercatat, tanpa analisis AI):`);
+    lines.push(`• Dana yang bisa dipakai: ${formatMoney(available)} (saldo tercatat ${formatMoney(s.recorded_balance)} dikurangi tabungan tujuan ${formatMoney(goalSaved)}).`);
     const monthlyRoom = s.this_month.income > 0 ? s.this_month.net : s.profile ? s.profile.monthly_income + s.profile.additional_income - s.profile.monthly_expenses_estimate - s.profile.monthly_obligations : 0;
     if (available >= amount * 3) lines.push("• Perkiraan: mampu, dan masih ada sisa dana yang lega.");
     else if (available >= amount) lines.push("• Perkiraan: mampu, tapi hati-hati. Setelah beli, sisa danamu jadi tipis.");
-    else lines.push(`• Perkiraan: belum disarankan sekarang. Masih kurang ${formatRupiah(amount - Math.max(0, available))}.`);
+    else lines.push(`• Perkiraan: belum disarankan sekarang. Masih kurang ${formatMoney(amount - Math.max(0, available))}.`);
     if (monthlyRoom > 0 && available < amount) {
       const months = Math.ceil((amount - Math.max(0, available)) / monthlyRoom);
-      lines.push(`• Kalau sisa uang bulananmu (${formatRupiah(monthlyRoom)}) ditabung semua, kekurangannya terkumpul sekitar ${months} bulan lagi (asumsi tanpa bunga).`);
+      lines.push(`• Kalau sisa uang bulananmu (${formatMoney(monthlyRoom)}) ditabung semua, kekurangannya terkumpul sekitar ${months} bulan lagi (asumsi tanpa bunga).`);
     }
   } else {
     lines.push("Ringkasan dari catatanmu (tanpa analisis AI):");
-    lines.push(`• Bulan ini: masuk ${formatRupiah(s.this_month.income)}, keluar ${formatRupiah(s.this_month.expense)}, arus kas bersih ${formatRupiah(s.this_month.net)}.`);
+    lines.push(`• Bulan ini: masuk ${formatMoney(s.this_month.income)}, keluar ${formatMoney(s.this_month.expense)}, arus kas bersih ${formatMoney(s.this_month.net)}.`);
     const top = s.this_month.top_expense_categories[0];
-    if (top) lines.push(`• Pengeluaran terbesar: ${top.name}, ${formatRupiah(top.amount)}.`);
+    if (top) lines.push(`• Pengeluaran terbesar: ${top.name}, ${formatMoney(top.amount)}.`);
     const g = s.goals.find((x) => x.status === "active");
     if (g) {
       lines.push(
-        `• Tujuan "${g.title}": ${formatRupiah(g.saved)} dari ${formatRupiah(g.target)} (${String(g.progress_pct).replace(".", ",")}%).${
+        `• Tujuan "${g.title}": ${formatMoney(g.saved)} dari ${formatMoney(g.target)} (${String(g.progress_pct).replace(".", ",")}%).${
           g.estimated_completion ? ` Dengan ritme sekarang, perkiraan selesai ${formatMonthYear(g.estimated_completion)}.` : ""
         }`,
       );
@@ -187,13 +226,22 @@ export function fallbackReply(question: string, s: FinancialSummary): string {
   return lines.join("\n");
 }
 
-const STARTER_QUESTIONS = ["Gimana cara nabung lebih banyak bulan ini?", "Dana darurat idealnya berapa buatku?", "Aku mampu beli HP Rp5 juta nggak?"];
+/** "RM1.000" — a round amount without cents, for example questions. */
+const roundLabel = (minor: number, c: CurrencyCode) => `${CURRENCIES[c].symbol}${toMajor(minor, c).toLocaleString("id-ID")}`;
+
+const starterQuestions = (c: CurrencyCode) => [
+  "Gimana cara nabung lebih banyak bulan ini?",
+  "Dana darurat idealnya berapa buatku?",
+  `Aku mampu beli HP ${c === "IDR" ? "Rp5 juta" : roundLabel(idrStep(5_000_000, c), c)} nggak?`,
+];
 
 /**
  * Three questions drawn from the user's own figures, used when the AI can't
  * suggest any. Most telling first; generic starters only fill the gaps.
  */
 export function suggestQuestions(s: FinancialSummary): string[] {
+  const c = s.currency ?? "IDR";
+  const formatShort = (minor: number) => formatShortMoney(minor, c);
   const out: string[] = [];
   const add = (q: string | null | false | undefined) => {
     if (q && !out.includes(q) && out.length < 3) out.push(q);
@@ -211,6 +259,46 @@ export function suggestQuestions(s: FinancialSummary): string[] {
   add(p && (p.emergency_fund_status === "belum_ada" || p.emergency_fund_status === "sebagian") && "Dana darurat idealnya berapa buatku?");
   add(m.free_to_spend > 0 && `Sisa ${formatShort(m.free_to_spend)} bulan ini enaknya buat apa?`);
   add(p && p.uses_paylater && p.uses_paylater !== "tidak" && "Aman nggak aku pakai paylater?");
-  for (const q of STARTER_QUESTIONS) add(q);
+  for (const q of starterQuestions(c)) add(q);
   return out;
+}
+
+/** One line for the system prompt: which currency the figures are in and how to write it. */
+export function coachCurrencyNote(c: CurrencyCode = "IDR"): string {
+  const example = c === "IDR" ? formatMoneyIn(1_500_000, "IDR") : formatMoneyIn(toMinor(1_500, c), c);
+  return `Catatan mata uang: mata uang utama pengguna ${CURRENCIES[c].name} (${c}). Semua angka di ringkasan dan hasil pencarian transaksi dalam ${c}. Tulis jumlah uang seperti ${example}.`;
+}
+
+const MONEY_KEYS = new Set([
+  "monthly_income",
+  "additional_income",
+  "monthly_expenses_estimate",
+  "monthly_obligations",
+  "existing_debt",
+  "starting_savings",
+  "income",
+  "expense",
+  "net",
+  "set_aside_to_goals",
+  "free_to_spend",
+  "amount",
+  "recorded_balance",
+  "target",
+  "saved",
+  "remaining",
+  "monthly_plan",
+]);
+
+/** The summary as the model reads it: amounts in whole units (RM67.4, not 6740 sen) and the currency named. */
+export function summaryForModel(s: FinancialSummary): Record<string, unknown> {
+  const c = s.currency ?? "IDR";
+  const walk = (v: unknown, key?: string): unknown => {
+    if (typeof v === "number") return key && MONEY_KEYS.has(key) ? toMajor(v, c) : v;
+    if (Array.isArray(v)) return v.map((x) => walk(x));
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]));
+    return v;
+  };
+  const rest: Partial<FinancialSummary> = { ...s };
+  delete rest.currency;
+  return { mata_uang: c, ...(walk(rest) as Record<string, unknown>) };
 }

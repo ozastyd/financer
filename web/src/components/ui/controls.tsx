@@ -2,7 +2,8 @@
 
 import { Check, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { cloneElement, forwardRef, isValidElement, useId, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactElement, type ReactNode } from "react";
-import { formatAmountInput, parseRupiahInput } from "@/lib/money";
+import { CURRENCIES, type CurrencyCode } from "@/lib/currency";
+import { formatMoneyInput, mainCurrency, parseMoneyInput } from "@/lib/money";
 
 export function Spinner({ label = "Memuat" }: { label?: string }) {
   return (
@@ -108,26 +109,44 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(fu
 });
 
 type AmountInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "type"> & {
+  /** Minor units of `currency` (whole Rupiah, sen for RM). */
   value: number | null | undefined;
   onValueChange: (v: number | null) => void;
+  /** Defaults to the account's main currency. */
+  currency?: CurrencyCode;
 };
 
-/** Text input that keeps whole rupiah and shows "Rp1.500.000" formatting. */
-export const AmountInput = forwardRef<HTMLInputElement, AmountInputProps>(function AmountInput({ value, onValueChange, className = "", ...rest }, ref) {
+/**
+ * Money input with the currency symbol in front. Whole-unit currencies format as you
+ * type (1.500.000); currencies with cents keep what you typed until you leave the
+ * field, so "67," doesn't jump to "67,00" mid-typing.
+ */
+export const AmountInput = forwardRef<HTMLInputElement, AmountInputProps>(function AmountInput({ value, onValueChange, currency, className = "", onBlur, ...rest }, ref) {
+  const c = currency ?? mainCurrency();
+  const { symbol, decimals } = CURRENCIES[c];
+  const [typed, setTyped] = useState<string | null>(null);
+  const shown = decimals > 0 && typed !== null && parseMoneyInput(typed, c) === (value ?? null) ? typed : formatMoneyInput(value, c);
   return (
     <div style={{ position: "relative" }}>
       <span className="b mut" style={{ position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }} aria-hidden="true">
-        Rp
+        {symbol}
       </span>
       <input
         ref={ref}
         type="text"
-        inputMode="numeric"
+        inputMode={decimals > 0 ? "decimal" : "numeric"}
         autoComplete="off"
         className={`inp num ${className}`}
-        style={{ paddingLeft: 44 }}
-        value={formatAmountInput(value)}
-        onChange={(e) => onValueChange(parseRupiahInput(e.target.value))}
+        style={{ paddingLeft: symbol.length > 2 ? 58 : 44 }}
+        value={shown}
+        onChange={(e) => {
+          setTyped(e.target.value);
+          onValueChange(parseMoneyInput(e.target.value, c));
+        }}
+        onBlur={(e) => {
+          setTyped(null);
+          onBlur?.(e);
+        }}
         {...rest}
       />
     </div>

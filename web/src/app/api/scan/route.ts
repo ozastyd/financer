@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { todayJakarta } from "@/lib/date";
-import { findSimilarTransaction, listCategories } from "@/lib/db";
+import { convertMinor } from "@/lib/currency";
+import { findSimilarTransaction, getUserCurrency, listCategories } from "@/lib/db";
+import { type Rate, getRate } from "@/lib/fx";
 import { ScanError, scanEnabled, scanImage, scanPdf } from "@/lib/scan";
 import { makeLimiter, requireUser } from "@/lib/server";
 
@@ -48,18 +50,27 @@ export async function POST(req: Request) {
   perUser.hit(auth.uid);
   const categories = listCategories(auth.uid);
   const today = todayJakarta();
+  const main = getUserCurrency(auth.uid);
   const buf = Buffer.from(await file.arrayBuffer());
   try {
     const result = isPdf
-      ? await scanPdf(buf, typeof password === "string" && password ? password : undefined, categories, today, Date.now() + 60_000)
-      : await scanImage(buf, categories, today);
+      ? await scanPdf(buf, typeof password === "string" && password ? password : undefined, categories, today, Date.now() + 60_000, main)
+      : await scanImage(buf, categories, today, main);
+    // A foreign document: show what it comes to in the main currency. Saving converts
+    // again on the server (lib/convert); this is for the review screen and duplicates.
+    let fx: Rate | null = null;
+    if (result.currency !== main) fx = await getRate(result.currency, main, result.date ?? today).catch(() => null);
+    const inMain = (minor: number) => (result.currency === main ? minor : fx ? convertMinor(minor, result.currency, main, fx.rate) : null);
+    const tolerance = result.currency === main ? 0 : 0.02;
     const transactions = result.transactions.map((t) => {
-      const match = t.date ? findSimilarTransaction(auth.uid, t.date, t.type, t.amount) ?? null : null;
-      return { ...t, duplicate: Boolean(match), match, transfer: transferKind(t.description, t.type) };
+      const converted = inMain(t.amount);
+      const match = t.date && converted ? (findSimilarTransaction(auth.uid, t.date, t.type, converted, tolerance) ?? null) : null;
+      return { ...t, converted, duplicate: Boolean(match), match, transfer: transferKind(t.description, t.type) };
     });
+    const totalConverted = result.total ? inMain(result.total) : null;
     const receiptMatch =
-      result.kind === "receipt" && result.date && result.total ? (findSimilarTransaction(auth.uid, result.date, "expense", result.total) ?? null) : null;
-    return NextResponse.json({ ...result, transactions, receiptMatch, source: isPdf ? "pdf" : "image" });
+      result.kind === "receipt" && result.date && totalConverted ? (findSimilarTransaction(auth.uid, result.date, "expense", totalConverted, tolerance) ?? null) : null;
+    return NextResponse.json({ ...result, main, fx, totalConverted, transactions, receiptMatch, source: isPdf ? "pdf" : "image" });
   } catch (e) {
     if (e instanceof ScanError) {
       const status = e.code === "busy" ? 429 : e.code === "password" ? 422 : 422;

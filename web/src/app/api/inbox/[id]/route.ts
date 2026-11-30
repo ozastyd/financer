@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { UUID_RE, bad, parseBody } from "@/lib/api";
 import { acceptPending, dismissPending, getCategory, getPending } from "@/lib/db";
+import { resolveAmount } from "@/lib/convert";
 import { categoryError } from "@/lib/rules";
 import { amountSchema, txTypeSchema } from "@/lib/schemas";
 import { dbError, requireUser } from "@/lib/server";
@@ -34,11 +35,24 @@ export async function POST(req: Request, ctx: RouteContext<"/api/inbox/[id]">) {
   const type = input.type ?? item.type;
   const catErr = categoryError(getCategory(auth.uid, input.category_id), type);
   if (catErr) return bad(catErr);
+  // A converted inbox item keeps its saved conversion unless the amount was corrected.
+  const amount = input.amount ?? Number(item.amount);
+  const money = await resolveAmount(
+    auth.uid,
+    {
+      amount,
+      transaction_date: item.occurred_date,
+      original_amount: item.original_amount,
+      original_currency: item.original_currency,
+      amount_edited: amount !== Number(item.amount),
+    },
+    { amount: Number(item.amount), original_amount: item.original_amount ?? null, original_currency: item.original_currency ?? null, fx_rate: item.fx_rate ?? null },
+  );
   try {
     const transactionId = acceptPending(auth.uid, id, {
       type,
       category_id: input.category_id,
-      amount: input.amount ?? Number(item.amount),
+      ...money,
       description: input.description === undefined ? item.description : input.description || null,
       transaction_date: item.occurred_date,
       transaction_time: item.occurred_time,

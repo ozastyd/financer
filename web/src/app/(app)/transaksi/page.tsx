@@ -7,7 +7,8 @@ import { useShell } from "@/components/shell";
 import { Chip } from "@/components/ui/controls";
 import { CategoryIcon } from "@/components/ui/icons";
 import { addMonths, endOfMonth, formatDayHeading, formatMonthYearShort, startOfMonth } from "@/lib/date";
-import { formatRupiah, formatSigned } from "@/lib/money";
+import { isCurrency } from "@/lib/currency";
+import { formatMoney, formatSignedMoney } from "@/lib/money";
 import { type TxRow, useMonthTotals, useTransactionPages } from "@/lib/queries";
 import { takeTransaksiJump } from "@/lib/scan-client";
 
@@ -137,7 +138,7 @@ export default function TransaksiPage() {
               {shownTotals.income > 0 && (
                 <>
                   {" "}
-                  · masuk <span className="b pos">{formatRupiah(shownTotals.income)}</span>
+                  · masuk <span className="b pos">{formatMoney(shownTotals.income)}</span>
                 </>
               )}
               {shownTotals.expense > 0 && (
@@ -145,7 +146,7 @@ export default function TransaksiPage() {
                   {" "}
                   · keluar{" "}
                   <span className="b" style={{ color: "var(--ink)" }}>
-                    {formatRupiah(shownTotals.expense)}
+                    {formatMoney(shownTotals.expense)}
                   </span>
                 </>
               )}
@@ -155,9 +156,9 @@ export default function TransaksiPage() {
         : sum &&
           sum.count > 0 && (
             <p className="s mut num">
-              {scope}: masuk <span className="b pos">{formatRupiah(sum.income)}</span> · keluar{" "}
+              {scope}: masuk <span className="b pos">{formatMoney(sum.income)}</span> · keluar{" "}
               <span className="b" style={{ color: "var(--ink)" }}>
-                {formatRupiah(sum.expense)}
+                {formatMoney(sum.expense)}
               </span>
             </p>
           )}
@@ -232,20 +233,21 @@ export default function TransaksiPage() {
         <section key={g.date} className="col" style={{ gap: 8, marginTop: 4 }} aria-label={formatDayHeading(g.date, today)}>
           <div className="row">
             <h2 className="sec sp">{formatDayHeading(g.date, today)}</h2>
-            <p className="s mut num">{formatSigned(g.net)}</p>
+            <p className="s mut num">{formatSignedMoney(g.net)}</p>
           </div>
           <ul className="day-list">
             {g.items.map((t) => {
               const cat = catById.get(t.category_id);
               const income = t.type === "income";
-              const amount = formatSigned(income ? t.amount : -t.amount);
+              const amount = formatSignedMoney(income ? t.amount : -t.amount);
+              const foreign = isCurrency(t.original_currency) && t.original_amount ? formatMoney(t.original_amount, t.original_currency) : null;
               return (
                 <li key={t.id}>
                   <button
                     type="button"
                     className={`tx-item${justSaved.has(t.id) ? " just-saved" : ""}`}
                     onClick={() => openAddTx({ edit: t })}
-                    aria-label={`${t.description || cat?.name}, ${cat?.name ?? "tanpa kategori"}, ${amount}. Lihat detail`}
+                    aria-label={`${t.description || cat?.name}, ${cat?.name ?? "tanpa kategori"}, ${amount}${foreign ? ` (${foreign})` : ""}. Lihat detail`}
                   >
                     <span className={`icb${income ? " g" : ""}`}>
                       <CategoryIcon icon={cat?.icon ?? "lainnya"} />
@@ -259,7 +261,14 @@ export default function TransaksiPage() {
                         {cat?.name ?? "Tanpa kategori"}
                       </span>
                     </span>
-                    <span className={`t b num${income ? " pos" : ""}`}>{amount}</span>
+                    {foreign ? (
+                      <span className="col" style={{ gap: 0, alignItems: "flex-end", flex: "none" }}>
+                        <span className={`t b num${income ? " pos" : ""}`}>{amount}</span>
+                        <span className="s mut num">{foreign}</span>
+                      </span>
+                    ) : (
+                      <span className={`t b num${income ? " pos" : ""}`}>{amount}</span>
+                    )}
                   </button>
                 </li>
               );

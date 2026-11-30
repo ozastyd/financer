@@ -12,14 +12,16 @@ import { GoalIcon } from "@/components/ui/icons";
 import { type OptionGroup, OptionIconTile, optionVisual } from "@/components/ui/option-icons";
 import { formatMonthYear } from "@/lib/date";
 import { toAppError } from "@/lib/errors";
-import { formatRupiah } from "@/lib/money";
+import { CurrencyPicker } from "@/components/currency-picker";
+import { CURRENCIES, type CurrencyCode, guessCurrency, isCurrency } from "@/lib/currency";
+import { formatMoney, setMainCurrency } from "@/lib/money";
 import {
   AGE_RANGES,
   CHALLENGES,
   EMERGENCY_STATUS,
   EXPERIENCE,
   FREQ3,
-  GOAL_TEMPLATES,
+  goalTemplates,
   IMPULSE,
   INCOME_FREQUENCY,
   INCOME_SOURCES,
@@ -54,6 +56,8 @@ interface Draft {
   impulse_buying: string | null;
   uses_paylater: string | null;
   biggest_challenge: string | null;
+  /** Main currency; picked by new sign-ups, guessed from the phone at first. */
+  currency?: CurrencyCode;
 }
 
 const STEP_TITLES = ["Kenalan dulu, yuk", "Dari mana uangmu masuk?", "Gimana kondisi keuanganmu?", "Mau ngejar apa dulu?", "Soal kebiasaan", "Ini titik awal kamu"];
@@ -171,16 +175,19 @@ export default function OnboardingPage() {
   const [customGoal, setCustomGoal] = useState("");
   const [showCustom, setShowCustom] = useState(false);
   const [createGoal, setCreateGoal] = useState(true);
+  const [pickCurrency, setPickCurrency] = useState(false);
 
   // A new visitor does onboarding before creating an account: answers stay in
   // this browser and are sent with the sign-up at the end.
   const guest = status === "signed_out";
+  // Before sign-up, amounts and goal ideas follow the currency picked here.
+  if (guest && draft?.currency && typeof window !== "undefined") setMainCurrency(draft.currency);
 
   useEffect(() => {
     if (!guest || draft) return;
     const saved = loadProgress<Draft>();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time hydration from this browser
-    setDraft(saved?.draft ?? { ...EMPTY_DRAFT });
+    setDraft(saved?.draft ? { ...saved.draft, currency: isCurrency(saved.draft.currency) ? saved.draft.currency : guessCurrency() } : { ...EMPTY_DRAFT, currency: guessCurrency() });
     if (saved) setStep(Math.min(6, Math.max(1, saved.step)));
   }, [guest, draft]);
 
@@ -211,6 +218,7 @@ export default function OnboardingPage() {
       impulse_buying: fp?.impulse_buying ?? null,
       uses_paylater: fp?.uses_paylater ?? null,
       biggest_challenge: fp?.biggest_challenge ?? null,
+      currency: isCurrency(up?.currency) ? up.currency : "IDR",
     });
     if (fp && !fp.onboarding_completed) setStep(Math.min(6, Math.max(1, fp.onboarding_step)));
   }, [status, data, draft]);
@@ -253,6 +261,7 @@ export default function OnboardingPage() {
           age_range: draft.age_range as never,
           occupation: draft.occupation as never,
           financial_experience: draft.financial_experience as never,
+          currency: draft.currency,
         }
       : undefined,
     financial: {
@@ -449,6 +458,32 @@ export default function OnboardingPage() {
 
       {step === 2 && (
         <div className="col" style={{ gap: 18 }}>
+          {guest && draft.currency && (
+            <Question label="Mata uang utama">
+              <button type="button" className="aside-row" aria-haspopup="dialog" onClick={() => setPickCurrency(true)}>
+                <span className="cur-sym num" aria-hidden="true">
+                  {CURRENCIES[draft.currency].symbol}
+                </span>
+                <span className="col sp" style={{ gap: 0, textAlign: "left" }}>
+                  <span className="t b">{CURRENCIES[draft.currency].name}</span>
+                  <span className="s mut">Semua catatanmu dihitung dalam mata uang ini. Belanja di luar negeri tetap bisa dicatat, nanti dikonversi.</span>
+                </span>
+                <span className="lnk s">Ganti</span>
+              </button>
+              <CurrencyPicker
+                open={pickCurrency}
+                onOpenChange={setPickCurrency}
+                title="Mata uang utama"
+                value={draft.currency}
+                main={draft.currency}
+                recent={[]}
+                onPick={(c) => {
+                  set("currency", c);
+                  setPickCurrency(false);
+                }}
+              />
+            </Question>
+          )}
           <Question label="Sumber pemasukan utama">
             <OptionCards
               group="incomeSource"
@@ -503,7 +538,7 @@ export default function OnboardingPage() {
       {step === 4 && (
         <div className="col" style={{ gap: 10 }}>
           <div className="opt-grid" role="group" aria-label="Tujuan">
-            {GOAL_TEMPLATES.map((g) => {
+            {goalTemplates().map((g) => {
               const on = draft.goal_choices.includes(g.key);
               return (
                 <button key={g.key} type="button" className="opt" aria-pressed={on} onClick={() => toggleGoal(g.key)}>
@@ -583,9 +618,9 @@ export default function OnboardingPage() {
               <p className="s mut sp">Sisa uang per bulan</p>
               <span className="tag">Perkiraan</span>
             </div>
-            <p className="big">{formatRupiah(profile.surplus)}</p>
+            <p className="big">{formatMoney(profile.surplus)}</p>
             <p className="s mut num">
-              Pemasukan {formatRupiah(profile.income)} − pengeluaran {formatRupiah(fpPreview.monthly_expenses)} − cicilan {formatRupiah(fpPreview.monthly_obligations)}
+              Pemasukan {formatMoney(profile.income)} − pengeluaran {formatMoney(fpPreview.monthly_expenses)} − cicilan {formatMoney(fpPreview.monthly_obligations)}
             </p>
           </div>
 
@@ -625,13 +660,13 @@ export default function OnboardingPage() {
                 Tujuan pertama yang kami sarankan
               </p>
               <p className="h2">
-                {profile.recommended.title} · <span className="num">{formatRupiah(profile.recommended.target)}</span>
+                {profile.recommended.title} · <span className="num">{formatMoney(profile.recommended.target)}</span>
               </p>
               <p className="s">
                 {profile.recommended.reason}{" "}
                 {profile.recommended.monthly && profile.recommended.completionDate ? (
                   <>
-                    Dengan nabung <span className="num b">{formatRupiah(profile.recommended.monthly)}</span> per bulan (separuh sisa uangmu), tercapai sekitar{" "}
+                    Dengan nabung <span className="num b">{formatMoney(profile.recommended.monthly)}</span> per bulan (separuh sisa uangmu), tercapai sekitar{" "}
                     {formatMonthYear(profile.recommended.completionDate)}.
                   </>
                 ) : (
@@ -650,7 +685,7 @@ export default function OnboardingPage() {
             </div>
           ) : (
             <div className="card soft">
-              <p className="s">Tabunganmu sudah di atas Rp10 juta. Buat tujuan sendiri di tab Tujuan, misalnya untuk {draft.goal_choices.length ? "pilihanmu tadi" : "rencana besar berikutnya"}.</p>
+              <p className="s">Tabunganmu sudah di atas {goalTemplates()[1].label.replace(" pertama", "")}. Buat tujuan sendiri di tab Tujuan, misalnya untuk {draft.goal_choices.length ? "pilihanmu tadi" : "rencana besar berikutnya"}.</p>
             </div>
           )}
         </>

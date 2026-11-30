@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CURRENCY_CODES } from "./currency";
 import { isValidDate } from "./date";
 import { MAX_AMOUNT } from "./money";
 
@@ -42,6 +43,11 @@ export const transactionInput = z.object({
     .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Jam tidak valid")
     .nullable()
     .optional(),
+  /** Typed/scanned in another currency (minor units of that currency); the server converts. */
+  original_amount: amountSchema.nullable().optional(),
+  original_currency: z.enum(CURRENCY_CODES).nullable().optional(),
+  /** The user changed the converted amount themselves; keep it as sent. */
+  amount_edited: z.boolean().optional(),
 });
 export type TransactionInput = z.infer<typeof transactionInput>;
 
@@ -103,6 +109,8 @@ export const onboardingInput = z.object({
       age_range: choice(["<18", "18-21", "22-25", "26-30", ">30"]),
       occupation: choice(["pelajar", "mahasiswa", "fresh_graduate", "karyawan", "freelancer", "wirausaha", "lainnya"]),
       financial_experience: choice(["pemula", "menengah", "mahir"]),
+      /** Main currency, only taken from a new sign-up (changing it later converts records). */
+      currency: z.enum(CURRENCY_CODES).optional(),
     })
     .optional(),
   financial: z

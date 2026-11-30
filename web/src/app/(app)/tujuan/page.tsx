@@ -13,16 +13,9 @@ import { ProgressRing } from "@/components/ui/progress";
 import { diffDays, formatMonthYear, formatMonthYearShort, monthsBetween } from "@/lib/date";
 import { toAppError } from "@/lib/errors";
 import { goalProgress, monthStatus, sortGoals, targetPassed } from "@/lib/goals";
-import { formatPercent, formatRupiah } from "@/lib/money";
-import { GOAL_TEMPLATES } from "@/lib/options";
+import { formatMoney, formatPercent, shortMoney } from "@/lib/money";
+import { goalTemplates } from "@/lib/options";
 import type { Goal } from "@/lib/types";
-
-function shortRupiah(n: number): string {
-  const a = Math.abs(n);
-  if (a >= 1_000_000) return `Rp${(a / 1_000_000).toLocaleString("id-ID", { maximumFractionDigits: 1 })} jt`;
-  if (a >= 1_000) return `Rp${Math.round(a / 1_000).toLocaleString("id-ID")} rb`;
-  return formatRupiah(a);
-}
 
 /** "dalam 12 hari" / "dalam 5 bulan" between a goal's start and its completion. */
 function tookLabel(goal: Goal): string | null {
@@ -62,7 +55,7 @@ function ActiveRow({ goal, onDeposit }: { goal: Goal; onDeposit: () => void }) {
         <span className="col sp" style={{ gap: 3, minWidth: 0 }}>
           <span className="t b goal-row-title">{goal.title}</span>
           <span className="s num">
-            <span className="b">{formatRupiah(goal.current_amount)}</span> <span className="mut nowrap">dari {shortRupiah(goal.target_amount)}</span>
+            <span className="b">{formatMoney(goal.current_amount)}</span> <span className="mut nowrap">dari {shortMoney(goal.target_amount)}</span>
           </span>
           <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
             {month ? (
@@ -72,7 +65,7 @@ function ActiveRow({ goal, onDeposit }: { goal: Goal; onDeposit: () => void }) {
                   Bulan ini aman
                 </span>
               ) : (
-                <span className="tag neu">{month.first ? `Setoran pertama ${shortRupiah(month.left)}` : `Bulan ini kurang ${shortRupiah(month.left)}`}</span>
+                <span className="tag neu">{month.first ? `Setoran pertama ${shortMoney(month.left)}` : `Bulan ini kurang ${shortMoney(month.left)}`}</span>
               )
             ) : (
               <span className="tag">{formatPercent(goalProgress(goal))}</span>
@@ -100,7 +93,7 @@ function PausedRow({ goal }: { goal: Goal }) {
         <span className="col sp" style={{ gap: 3, minWidth: 0 }}>
           <span className="t b goal-row-title">{goal.title}</span>
           <span className="s num">
-            <span className="b">{formatRupiah(goal.current_amount)}</span> <span className="mut">· {formatPercent(goalProgress(goal))}</span>
+            <span className="b">{formatMoney(goal.current_amount)}</span> <span className="mut">· {formatPercent(goalProgress(goal))}</span>
           </span>
           {goal.paused_at && <span className="s mut">Dijeda sejak {formatMonthYearShort(goal.paused_at.slice(0, 10))}</span>}
         </span>
@@ -174,7 +167,7 @@ function TujuanContent() {
           <p className="s mut pretty">Pilih satu untuk mulai. Target dan namanya bisa diubah nanti.</p>
           <div className="wrap" role="group" aria-label="Contoh tujuan">
             {STARTERS.map((key) => {
-              const t = GOAL_TEMPLATES.find((x) => x.key === key);
+              const t = goalTemplates().find((x) => x.key === key);
               return t ? (
                 <Chip key={key} onClick={() => setForm({ open: true, template: key })}>
                   <GoalIcon icon={t.icon} size={16} />
@@ -193,10 +186,10 @@ function TujuanContent() {
           {held > 0 && (
             <div className="col" style={{ gap: 2 }}>
               <p className="s mut">Uang yang sudah disisihkan</p>
-              <p className="big num">{formatRupiah(held)}</p>
+              <p className="big num">{formatMoney(held)}</p>
               {monthPlan > 0 && (
                 <p className="s num">
-                  Bulan ini <span className="b">{formatRupiah(monthSaved)}</span> <span className="mut">dari rencana {formatRupiah(monthPlan)}</span>
+                  Bulan ini <span className="b">{formatMoney(monthSaved)}</span> <span className="mut">dari rencana {formatMoney(monthPlan)}</span>
                 </p>
               )}
             </div>
@@ -244,7 +237,7 @@ function TujuanContent() {
                     <span className="col sp" style={{ gap: 3, minWidth: 0 }}>
                       <span className="t b goal-row-title">{g.title}</span>
                       <span className="s mut num">
-                        {formatRupiah(g.target_amount)}
+                        {formatMoney(g.target_amount)}
                         {g.completed_at ? ` · ${formatMonthYear(g.completed_at.slice(0, 10))}` : ""}
                         {took && <span className="nowrap"> · {took}</span>}
                       </span>

@@ -5,10 +5,36 @@ import { useEffect, useRef, useState } from "react";
 import { useApp } from "@/components/app-provider";
 import { Spinner } from "@/components/ui/controls";
 import { fallbackReply, suggestQuestions, summaryFromDashboard } from "@/lib/coach";
-import { type SendContext, cancel, clearLimit, send as sendMessage, setInput, takePendingAsk, takeUnanswered, useCoachChat } from "@/lib/coach-chat";
+import AICitations from "@/components/kokonutui/ai-citations";
+import AIToolCalls, { type ToolCallItem } from "@/components/kokonutui/ai-tool-calls";
+import {
+  type CoachSource,
+  type CoachStep,
+  type SendContext,
+  cancel,
+  citationParts,
+  clearLimit,
+  send as sendMessage,
+  setInput,
+  takePendingAsk,
+  takeUnanswered,
+  useCoachChat,
+} from "@/lib/coach-chat";
 import { MESSAGES, isOffline } from "@/lib/errors";
+import { FollowUps } from "@/components/coach-follow-ups";
 import { useCoachSuggestions, useDashboard } from "@/lib/queries";
 
+
+const STEP_LABELS = {
+  web_search: { running: "Mencari di internet", done: "Cari di internet" },
+  cari_transaksi: { running: "Membaca catatanmu", done: "Baca catatanmu" },
+} as const;
+
+/** The Coach's steps (web searches, looks in the records) as rows for the tool-call list. */
+const toCalls = (steps: CoachStep[]): ToolCallItem[] => steps.map((s) => ({ ...s, ...STEP_LABELS[s.tool] }));
+
+/** Sources saved before they were numbered get their list position. */
+const numbered = (sources: CoachSource[]) => sources.map((s, i) => ({ ...s, id: s.id ?? String(i + 1) }));
 
 /** Wall-clock time, read only from event handlers and timers. */
 function currentTime(): number {
@@ -23,7 +49,8 @@ function currentTime(): number {
 export function CoachPanel({ onAddTx }: { onAddTx: () => void }) {
   const { data, today, notifySessionExpired } = useApp();
   const dashQuery = useDashboard("month", today);
-  const { messages, input, loading, status, streaming, error, limitedUntil, limitText } = useCoachChat();
+  const { messages, input, loading, status, steps, streaming, error, limitedUntil, limitText } = useCoachChat();
+  const stepsRunning = steps.some((s) => s.state === "input-available");
   const [now, setNow] = useState(() => currentTime());
   const limited = limitedUntil !== null && limitedUntil > now;
   const noRecords = dashQuery.data ? dashQuery.data.allTimeCount === 0 : false;
@@ -46,7 +73,12 @@ export function CoachPanel({ onAddTx }: { onAddTx: () => void }) {
   }, [limitedUntil]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const end = endRef.current;
+    if (!end) return;
+    // The typing bar floats over the bottom of the sheet; stop above it.
+    const dock = end.parentElement?.querySelector<HTMLElement>(".coach-dock");
+    end.style.scrollMarginBottom = `${(dock?.offsetHeight ?? 0) + 12}px`;
+    end.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, loading, streaming, status]);
 
   const ctx: SendContext = {
@@ -96,34 +128,14 @@ export function CoachPanel({ onAddTx }: { onAddTx: () => void }) {
             </div>
           ) : (
             <div key={i} className="col" style={{ gap: 6, alignItems: "flex-start" }}>
+              {m.steps && m.steps.length > 0 && <AIToolCalls calls={toCalls(m.steps)} />}
               <div className="bubble-ai">
-                <p className="t">{m.content}</p>
+                {m.sources && m.sources.length > 0 ? (
+                  <AICitations parts={citationParts(m.content)} sources={numbered(m.sources)} sourcesLabel="sumber dari internet" />
+                ) : (
+                  <p className="t">{m.content}</p>
+                )}
               </div>
-              {m.sources && m.sources.length > 0 && (
-                <div className="col" style={{ gap: 4, paddingInline: 4 }}>
-                  <p className="s mut">Sumber dari internet (harga bisa berubah):</p>
-                  {m.sources.map((src) => {
-                    let host = src.url;
-                    try {
-                      host = new URL(src.url).hostname.replace(/^www\./, "");
-                    } catch {
-                      // keep the raw URL
-                    }
-                    return (
-                      <a
-                        key={src.url}
-                        href={src.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="s"
-                        style={{ color: "var(--pri)", textDecoration: "underline", overflowWrap: "anywhere" }}
-                      >
-                        {host} · {src.title.length > 70 ? `${src.title.slice(0, 70)}…` : src.title}
-                      </a>
-                    );
-                  })}
-                </div>
-              )}
               {i === messages.length - 1 && noRecords && (
                 <button className="chip" type="button" onClick={onAddTx}>
                   <Plus size={16} aria-hidden="true" />
@@ -136,11 +148,15 @@ export function CoachPanel({ onAddTx }: { onAddTx: () => void }) {
                   {m.notice ?? "Jawaban otomatis dari angkamu."}
                 </p>
               )}
+              {i === messages.length - 1 && !loading && m.followUps && m.followUps.length > 0 && (
+                <FollowUps questions={m.followUps} onAsk={(q) => send(q)} disabled={limited} />
+              )}
             </div>
           ),
         )}
       </div>
       <div className="col" style={{ gap: 12 }} aria-busy={loading}>
+        {loading && steps.length > 0 && <AIToolCalls calls={toCalls(steps)} />}
         {loading && streaming && (
           <div className="col" style={{ gap: 6, alignItems: "flex-start" }}>
             <div className="bubble-ai">
@@ -148,7 +164,7 @@ export function CoachPanel({ onAddTx }: { onAddTx: () => void }) {
             </div>
           </div>
         )}
-        {loading && !streaming && (
+        {loading && !streaming && !stepsRunning && (
           <div className="bubble-ai row" style={{ gap: 8 }}>
             <Spinner label="AI Coach sedang menjawab" />
             <span className="s mut">{status || "Lagi mikir…"}</span>

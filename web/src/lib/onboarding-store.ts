@@ -3,14 +3,19 @@ import "server-only";
 import { getFinancialProfile, upsertProfile } from "./db";
 import type { OnboardingInput } from "./schemas";
 
-/** Saves onboarding answers for uid. Call inside tx() when combined with other writes. */
-export function saveOnboarding(uid: string, input: OnboardingInput) {
+/**
+ * Saves onboarding answers for uid. Call inside tx() when combined with other writes.
+ * The main currency is only taken for a brand-new account; later it goes through
+ * the currency change in Profil, which converts what is already recorded.
+ */
+export function saveOnboarding(uid: string, input: OnboardingInput, opts: { newAccount?: boolean } = {}) {
   if (input.profile) {
     upsertProfile("user_profiles", uid, {
       display_name: input.profile.display_name,
       age_range: input.profile.age_range ?? null,
       occupation: input.profile.occupation ?? null,
       financial_experience: input.profile.financial_experience ?? null,
+      ...(opts.newAccount && input.profile.currency ? { currency: input.profile.currency } : {}),
     });
   }
   const existing = getFinancialProfile(uid);

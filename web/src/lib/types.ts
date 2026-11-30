@@ -1,3 +1,4 @@
+import type { CurrencyCode } from "./currency";
 export type TxType = "income" | "expense";
 export type GoalStatus = "active" | "paused" | "completed";
 export type ContributionKind = "deposit" | "withdrawal" | "spend";
@@ -21,6 +22,11 @@ export interface Transaction {
   transaction_date: string; // YYYY-MM-DD, Asia/Jakarta calendar day
   /** HH:MM, Asia/Jakarta; null for records made before times were kept. */
   transaction_time?: string | null;
+  /** Set when the amount was entered in another currency (minor units of that currency). */
+  original_amount?: number | null;
+  original_currency?: CurrencyCode | null;
+  /** Main-currency units per 1 original unit, for display. */
+  fx_rate?: number | null;
   created_at: string;
 }
 
@@ -61,6 +67,7 @@ export interface UserProfile {
   age_range: string | null;
   occupation: string | null;
   financial_experience: string | null;
+  currency?: CurrencyCode;
 }
 
 export interface FinancialProfile {

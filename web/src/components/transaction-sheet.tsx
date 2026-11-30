@@ -1,21 +1,26 @@
 "use client";
 
-import { Camera, Check, Clock, Delete, FileUp, LayoutGrid, Pencil, Trash2 } from "lucide-react";
+import { Camera, Check, ChevronDown, Clock, Delete, FileUp, LayoutGrid, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "./app-provider";
 import { InlineError, useToast } from "./toast";
-import { ErrorNote, Segmented, Spinner } from "./ui/controls";
+import { CurrencyPicker } from "./currency-picker";
+import { AmountInput, ErrorNote, Segmented, Spinner } from "./ui/controls";
 import { CategoryIcon } from "./ui/icons";
 import { Sheet } from "./ui/sheet";
 import { formatLongDate, relativeDayLabel, timeJakarta, todayJakarta } from "@/lib/date";
 import { toAppError } from "@/lib/errors";
-import { MAX_AMOUNT, formatRupiah } from "@/lib/money";
+import { CURRENCIES, type CurrencyCode, detectCurrency, isCurrency, toMajor, toMinor } from "@/lib/currency";
+import { readRecentCurrencies, rememberCurrency, useRate } from "@/lib/fx-client";
+import { MAX_AMOUNT, formatMoney, mainCurrency, rateText } from "@/lib/money";
 import { firstError, transactionInput } from "@/lib/schemas";
 import type { Category, Transaction, TxType } from "@/lib/types";
 
 /** Values to start a new transaction with (e.g. what a scan managed to read). */
 export interface TxPrefill {
+  /** In `currency` (default: the main currency), minor units. */
   amount?: number;
+  currency?: CurrencyCode;
   date?: string;
   note?: string;
   categoryId?: string;
@@ -119,13 +124,15 @@ function TransactionDetail({ tx, onEdit, onDone }: { tx: Transaction; onEdit: ()
     setBusy(true);
     setError(null);
     const { type, category_id, amount, description, transaction_date } = tx;
+    // Undo brings back the exact converted amount, not a fresh conversion.
+    const original = isCurrency(tx.original_currency) && tx.original_amount ? { original_amount: tx.original_amount, original_currency: tx.original_currency, amount_edited: true } : {};
     try {
       await mutate((s) => s.deleteTransaction(tx.id));
       onDone();
       toast.success("Transaksi dihapus.", {
         label: "Urungkan",
         run: () => {
-          mutate((s) => s.addTransaction({ type, category_id, amount, description: description ?? "", transaction_date }))
+          mutate((s) => s.addTransaction({ type, category_id, amount, ...original, description: description ?? "", transaction_date }))
             .then(() => toast.success("Transaksi dikembalikan."))
             .catch((e) => toast.error(toAppError(e).message));
         },
@@ -145,7 +152,7 @@ function TransactionDetail({ tx, onEdit, onDone }: { tx: Transaction; onEdit: ()
         </span>
         <p className={`num tx-detail-amt${income ? " pos" : ""}`}>
           {income ? "+" : "−"}
-          {formatRupiah(tx.amount)}
+          {formatMoney(tx.amount)}
         </p>
         <p className="t b">{tx.description || cat?.name || "Transaksi"}</p>
       </div>
@@ -158,6 +165,15 @@ function TransactionDetail({ tx, onEdit, onDone }: { tx: Transaction; onEdit: ()
           <dt>Kategori</dt>
           <dd>{cat?.name ?? "Tanpa kategori"}</dd>
         </div>
+        {isCurrency(tx.original_currency) && tx.original_amount ? (
+          <div>
+            <dt>Jumlah asli</dt>
+            <dd className="num">
+              {formatMoney(tx.original_amount, tx.original_currency)}
+              {tx.fx_rate ? <span className="mut"> · {rateText(tx.fx_rate, tx.original_currency, mainCurrency())}</span> : null}
+            </dd>
+          </div>
+        ) : null}
         <div>
           <dt>Waktu</dt>
           <dd>
@@ -217,7 +233,16 @@ function TransactionForm({
   const toast = useToast();
   const [requestError, setRequestError] = useState<string | null>(null);
   const [type, setType] = useState<TxType>(edit?.type ?? initialType);
-  const [amount, setAmount] = useState<string>(edit ? String(edit.amount) : prefill?.amount ? String(prefill.amount) : "");
+  const main = mainCurrency();
+  const editForeign = edit && isCurrency(edit.original_currency) && edit.original_amount ? { amount: edit.original_amount, currency: edit.original_currency } : null;
+  // The currency the amount is typed in; anything but the main one is converted when saved.
+  const [cur, setCur] = useState<CurrencyCode>(editForeign?.currency ?? prefill?.currency ?? main);
+  const [pickCurrency, setPickCurrency] = useState(false);
+  const [recentCur] = useState<CurrencyCode[]>(() => (typeof window === "undefined" ? [] : readRecentCurrencies()));
+  // The converted amount typed by hand (to match the bank's charge, or when no rate is available).
+  const [manual, setManual] = useState(false);
+  const [mainTyped, setMainTyped] = useState<number | null>(editForeign ? edit!.amount : null);
+  const [amount, setAmount] = useState<string>(edit ? String(editForeign?.amount ?? edit.amount) : prefill?.amount ? String(prefill.amount) : "");
   // When editing, the first key press replaces the amount instead of adding digits to it.
   const [fresh, setFresh] = useState(Boolean(edit));
   const [categoryId, setCategoryId] = useState<string | null>(edit?.category_id ?? prefill?.categoryId ?? null);
@@ -238,6 +263,22 @@ function TransactionForm({
   const shown = chosen && !quick.includes(chosen) ? [...quick, chosen] : quick;
   const value = amount ? Number(amount) : 0;
   const now = useNow(!whenSet);
+
+  const foreign = cur !== main;
+  const rateDate = whenSet ? date : now.date;
+  const rateQ = useRate(cur, rateDate, main);
+  // An edited foreign row keeps its saved conversion until its foreign amount or currency changes.
+  const keepsSaved = Boolean(editForeign && editForeign.currency === cur && editForeign.amount === value);
+  const rate = keepsSaved && edit?.fx_rate ? edit.fx_rate : rateQ.data?.rate;
+  const converted = !foreign || !value ? value : keepsSaved ? edit!.amount : rate ? Math.max(1, toMinor(toMajor(value, cur) * rate, main)) : null;
+  const typeByHand = foreign && (manual || (!keepsSaved && rateQ.isError));
+
+  const switchCurrency = (c: CurrencyCode) => {
+    setCur(c);
+    setManual(false);
+    setError(null);
+    touch();
+  };
 
   const touch = () => onDirty(true);
 
@@ -263,12 +304,16 @@ function TransactionForm({
 
   const submit = async (again = false) => {
     if (!value) return setError({ field: "amount", message: "Masukkan jumlahnya dulu." });
+    if (typeByHand && !mainTyped) return setError({ field: "amount", message: `Isi jumlahnya dalam ${CURRENCIES[main].name} dulu.` });
     if (!categoryId) return setError({ field: "category", message: "Pilih kategorinya dulu." });
     const when = whenSet ? { transaction_date: date, transaction_time: time } : { transaction_date: todayJakarta(), transaction_time: timeJakarta() };
     if (when.transaction_date === todayJakarta() && when.transaction_time && when.transaction_time > timeJakarta()) {
       return setError({ field: "other", message: "Jamnya belum lewat. Pilih jam yang sudah terjadi." });
     }
-    const parsed = transactionInput.safeParse({ type, category_id: categoryId, amount: value, description: note, ...when });
+    const money = foreign
+      ? { amount: typeByHand ? mainTyped! : (converted ?? value), original_amount: value, original_currency: cur, amount_edited: typeByHand }
+      : { amount: value, original_amount: null, original_currency: null };
+    const parsed = transactionInput.safeParse({ type, category_id: categoryId, ...money, description: note, ...when });
     if (!parsed.success) return setError({ field: "other", message: firstError(parsed.error) });
     setBusy(true);
     setError(null);
@@ -276,11 +321,15 @@ function TransactionForm({
     try {
       await mutate((s) => (edit ? s.updateTransaction(edit.id, parsed.data) : s.addTransaction(parsed.data)));
       rememberCategory(categoryId);
+      if (foreign) rememberCurrency(cur);
       if (edit) {
         const before = {
           type: edit.type,
           category_id: edit.category_id,
           amount: edit.amount,
+          original_amount: edit.original_amount ?? null,
+          original_currency: isCurrency(edit.original_currency) ? edit.original_currency : null,
+          amount_edited: true,
           description: edit.description ?? "",
           transaction_date: edit.transaction_date,
           transaction_time: edit.transaction_time ?? null,
@@ -295,7 +344,7 @@ function TransactionForm({
         });
         onDone();
       } else if (again) {
-        toast.success(`Tersimpan: ${formatRupiah(value)}. Lanjut catat yang berikutnya.`);
+        toast.success(`Tersimpan: ${formatMoney(value, cur)}. Lanjut catat yang berikutnya.`);
         setAmount("");
         setNote("");
         setCategoryId(null);
@@ -344,9 +393,15 @@ function TransactionForm({
       />
 
       <div className="col" style={{ alignItems: "center", gap: 2, padding: "2px 0" }}>
-        <label className="s mut" htmlFor="tx-amount">
-          Jumlah
-        </label>
+        <div className="row" style={{ gap: 8, justifyContent: "center" }}>
+          <label className="s mut" htmlFor="tx-amount">
+            Jumlah
+          </label>
+          <button type="button" className="chip cur-chip" aria-haspopup="dialog" aria-label={`Mata uang: ${CURRENCIES[cur].name}. Ganti`} onClick={() => setPickCurrency(true)}>
+            {cur}
+            <ChevronDown size={16} aria-hidden="true" />
+          </button>
+        </div>
         <input
           id="tx-amount"
           className="big num tx-amount"
@@ -354,12 +409,15 @@ function TransactionForm({
           autoComplete="off"
           aria-invalid={error?.field === "amount"}
           aria-describedby={`tx-amount-hint${error?.field === "amount" ? " tx-error" : ""}`}
-          value={formatRupiah(value)}
+          value={formatMoney(value, cur)}
           onChange={(e) => {
             // typing, pasting and deleting all edit the formatted text; keep only the digits
             setError(null);
             touch();
             setFresh(false);
+            // "RM 67,40" or "$12" typed or pasted switches the currency
+            const hint = detectCurrency(e.target.value.replace(CURRENCIES[cur].symbol, ""));
+            if (hint && hint !== cur) switchCurrency(hint);
             const digits = e.target.value.replace(/\D/g, "").replace(/^0+/, "");
             if (!digits || Number(digits) <= MAX_AMOUNT) setAmount(digits);
           }}
@@ -368,8 +426,44 @@ function TransactionForm({
         <span id="tx-amount-hint" className="sr-only">
           Ketik dengan papan angka di bawah.
         </span>
-        {edit && value !== edit.amount && <p className="s mut num">Sebelumnya {formatRupiah(edit.amount)}</p>}
+        {edit && !foreign && !editForeign && value !== edit.amount && <p className="s mut num">Sebelumnya {formatMoney(edit.amount)}</p>}
+        {foreign && value > 0 && (
+          <FxLine
+            cur={cur}
+            main={main}
+            converted={converted}
+            rate={rate ?? null}
+            rateDate={keepsSaved ? null : (rateQ.data?.date ?? null)}
+            stale={!keepsSaved && Boolean(rateQ.data?.stale)}
+            loading={!keepsSaved && rateQ.isPending}
+            failed={!keepsSaved && rateQ.isError}
+            byHand={typeByHand}
+            typed={mainTyped}
+            onTyped={(v) => {
+              setMainTyped(v);
+              setError(null);
+              touch();
+            }}
+            onByHand={(on) => {
+              setManual(on);
+              if (on && mainTyped === null && converted) setMainTyped(converted);
+              touch();
+            }}
+          />
+        )}
       </div>
+
+      <CurrencyPicker
+        open={pickCurrency}
+        onOpenChange={setPickCurrency}
+        value={cur}
+        main={main}
+        recent={recentCur}
+        onPick={(c) => {
+          switchCurrency(c);
+          setPickCurrency(false);
+        }}
+      />
 
       <div className="col" style={{ gap: 8 }}>
         <p className="sec" id="tx-cat-label">
@@ -464,7 +558,7 @@ function TransactionForm({
         <InlineError message={requestError} onRetry={requestError ? () => void submit() : undefined} />
         {!online && <p className="s mut" style={{ textAlign: "center" }}>Kamu sedang offline. Isianmu tetap di sini; simpan setelah online lagi.</p>}
         <button className="btn" type="submit" disabled={busy || !online}>
-          {busy ? <Spinner label="Menyimpan" /> : edit ? "Simpan perubahan" : value ? `Simpan ${formatRupiah(value)}` : "Simpan"}
+          {busy ? <Spinner label="Menyimpan" /> : edit ? "Simpan perubahan" : value ? `Simpan ${formatMoney(value, cur)}` : "Simpan"}
         </button>
         {!edit && (
           <button className="lnk sheet-foot-link" type="button" disabled={busy || !online} onClick={() => void submit(true)}>
@@ -473,6 +567,57 @@ function TransactionForm({
         )}
       </div>
     </form>
+  );
+}
+
+const shortDate = (d: string) => new Date(`${d}T00:00:00`).toLocaleDateString("id-ID", { day: "numeric", month: "short" });
+
+/** What a foreign amount comes to in the main currency, with a way to type it by hand. */
+function FxLine(p: {
+  cur: CurrencyCode;
+  main: CurrencyCode;
+  converted: number | null;
+  rate: number | null;
+  rateDate: string | null;
+  stale: boolean;
+  loading: boolean;
+  failed: boolean;
+  byHand: boolean;
+  typed: number | null;
+  onTyped: (v: number | null) => void;
+  onByHand: (on: boolean) => void;
+}) {
+  const mainName = CURRENCIES[p.main].name;
+  if (p.byHand) {
+    return (
+      <div className="col fx-line" style={{ gap: 6, width: "100%", maxWidth: 320 }}>
+        <label className="s mut" htmlFor="tx-main-amount">
+          {p.failed ? `Kurs belum bisa diambil. Isi jumlahnya dalam ${mainName}, sesuai tagihanmu.` : `Jumlah dalam ${mainName}, sesuai tagihan bank`}
+        </label>
+        <AmountInput id="tx-main-amount" currency={p.main} value={p.typed} onValueChange={p.onTyped} placeholder="0" />
+        {!p.failed && (
+          <button type="button" className="lnk s" onClick={() => p.onByHand(false)}>
+            Pakai kurs otomatis
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (p.loading) return <p className="s mut fx-line" role="status">Mengambil kurs…</p>;
+  if (p.converted === null || p.rate === null) return null;
+  return (
+    <p className="s mut num fx-line" role="status">
+      <span>
+        ≈ <span className="b" style={{ color: "var(--ink)" }}>{formatMoney(p.converted, p.main)}</span>
+      </span>
+      <span>
+        {rateText(p.rate, p.cur, p.main)}
+        {p.rateDate ? ` (${p.stale ? "kurs terakhir " : ""}${shortDate(p.rateDate)})` : ""}
+      </span>
+      <button type="button" className="lnk s" onClick={() => p.onByHand(true)}>
+        Ubah hasil
+      </button>
+    </p>
   );
 }
 

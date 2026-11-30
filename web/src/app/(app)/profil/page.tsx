@@ -1,6 +1,6 @@
 "use client";
 
-import { Bell, BellRing, ChevronRight, Compass, Download, KeyRound, LifeBuoy, LogOut, Mail, Pencil, ShieldCheck, Trash2, UserRound, Wallet } from "lucide-react";
+import { Bell, BellRing, ChevronRight, Coins, Compass, Download, KeyRound, LifeBuoy, LogOut, Mail, Pencil, ShieldCheck, Trash2, UserRound, Wallet } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useApp } from "@/components/app-provider";
@@ -12,7 +12,9 @@ import { ErrorNote, Field, PasswordInput, Spinner } from "@/components/ui/contro
 import { Sheet } from "@/components/ui/sheet";
 import { MIN_PASSWORD } from "@/lib/credentials";
 import { toAppError } from "@/lib/errors";
-import { formatRupiah } from "@/lib/money";
+import { CurrencyChange } from "@/components/currency-change";
+import { CURRENCIES } from "@/lib/currency";
+import { formatMoney, mainCurrency } from "@/lib/money";
 import { EXPERIENCE, OCCUPATIONS, labelOf } from "@/lib/options";
 import { disconnectThisPhone } from "@/lib/native";
 import { api } from "@/lib/store/local";
@@ -35,7 +37,8 @@ export default function ProfilPage() {
   const [theme, setTheme] = useTheme();
   const resolvedTheme = useResolvedTheme(theme);
   const [busy, setBusy] = useState(false);
-  const [sheet, setSheet] = useState<"name" | "password" | "delete" | null>(null);
+  const [sheet, setSheet] = useState<"name" | "password" | "delete" | "currency" | null>(null);
+  const main = mainCurrency();
   const up = data.userProfile;
   const fp = data.financial;
   const name = up?.display_name ?? session?.email.split("@")[0] ?? "";
@@ -51,6 +54,9 @@ export default function ProfilPage() {
               ? [{ id: "keuangan", label: "Profil keuangan", icon: <Wallet size={20} />, to: "keuangan" }]
               : []),
             { id: "akun", label: "Akun", icon: <UserRound size={20} />, to: "akun-detail" },
+            ...(up
+              ? [{ id: "mata-uang", label: "Mata uang utama", icon: <Coins size={20} />, detail: CURRENCIES[main].name, onSelect: () => setSheet("currency") }]
+              : []),
             { id: "data", label: "Data & privasi", icon: <ShieldCheck size={20} />, to: "data" },
             { id: "bantuan", label: "Bantuan", icon: <LifeBuoy size={20} />, to: "bantuan" },
           ],
@@ -63,10 +69,10 @@ export default function ProfilPage() {
         {
           rows: fp
             ? [
-                { id: "income", label: "Pemasukan per bulan", detail: formatRupiah(fp.monthly_income + fp.additional_income) },
-                { id: "expenses", label: "Pengeluaran rutin", detail: formatRupiah(fp.monthly_expenses) },
-                { id: "savings", label: "Tabungan awal", detail: formatRupiah(fp.current_savings) },
-                { id: "debt", label: "Utang", detail: formatRupiah(fp.existing_debt) },
+                { id: "income", label: "Pemasukan per bulan", detail: formatMoney(fp.monthly_income + fp.additional_income) },
+                { id: "expenses", label: "Pengeluaran rutin", detail: formatMoney(fp.monthly_expenses) },
+                { id: "savings", label: "Tabungan awal", detail: formatMoney(fp.current_savings) },
+                { id: "debt", label: "Utang", detail: formatMoney(fp.existing_debt) },
               ]
             : [],
           footer: "Dipakai Coach untuk saran yang sesuai kondisimu.",
@@ -205,6 +211,7 @@ export default function ProfilPage() {
       <NameSheet open={sheet === "name"} onClose={close} current={name} />
       <PasswordSheet open={sheet === "password"} onClose={close} />
       <DeleteSheet open={sheet === "delete"} onClose={close} />
+      <CurrencyChange open={sheet === "currency"} onClose={close} main={main} />
     </main>
   );
 }

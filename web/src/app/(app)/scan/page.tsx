@@ -21,7 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "@/components/app-provider";
 import { useShell } from "@/components/shell";
 import { useToast } from "@/components/toast";
@@ -30,7 +30,10 @@ import { CategoryIcon } from "@/components/ui/icons";
 import { Sheet } from "@/components/ui/sheet";
 import { formatDayHeading, formatDayMonth, isValidDate } from "@/lib/date";
 import { toAppError } from "@/lib/errors";
-import { formatRupiah } from "@/lib/money";
+import { CurrencyPicker } from "@/components/currency-picker";
+import { CURRENCIES, type CurrencyCode, convertMinor, isCurrency, rescaleMinor } from "@/lib/currency";
+import { readRecentCurrencies, rememberCurrency, useRate } from "@/lib/fx-client";
+import { formatMoney, mainCurrency, rateText } from "@/lib/money";
 import {
   type ScanMatch,
   type ScanResult,
@@ -64,8 +67,17 @@ type Phase =
   | { name: "fail"; reason: "unreadable" | "busy" | "other"; message: string; total: number | null; retryAt: number | null };
 
 /** What the user changed during review; kept with the result so a reload restores it. */
+// Amounts under review are in the document's own currency (RM on a Malaysian receipt);
+// they are converted to the main currency when saved.
+const DocCurrency = createContext<CurrencyCode>("IDR");
+function useDocMoney() {
+  const c = useContext(DocCurrency);
+  return (minor: number) => formatMoney(minor, c);
+}
+
 interface Edits {
   phase: "receipt" | "split" | "statement";
+  currency?: CurrencyCode;
   total: number | null;
   merchant: string;
   date: string;
@@ -128,6 +140,12 @@ export default function ScanPage() {
   const [rows, setRows] = useState<Row[]>([]);
   const [editing, setEditing] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const main = mainCurrency();
+  const [docCur, setDocCur] = useState<CurrencyCode>(main);
+  const [pickCur, setPickCur] = useState(false);
+  const [recentCur] = useState<CurrencyCode[]>(() => (typeof window === "undefined" ? [] : readRecentCurrencies()));
+  const rateQ = useRate(docCur, date, main);
+  const toMain = (minor: number) => (docCur === main ? minor : rateQ.data ? convertMinor(minor, docCur, main, rateQ.data.rate) : null);
 
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -141,6 +159,7 @@ export default function ScanPage() {
   const startReview = useCallback(
     (r: ScanResult) => {
       setResult(r);
+      setDocCur(isCurrency(r.currency) ? r.currency : mainCurrency());
       setDirty(false);
       setEditing(false);
       if (r.kind === "receipt" && (r.total || r.items.length)) {
@@ -229,6 +248,7 @@ export default function ScanPage() {
       setItemCats(e.itemCats);
       setRows(e.rows);
       setEditing(e.editing);
+      setDocCur(isCurrency(e.currency) ? e.currency : mainCurrency());
       setDirty(e.dirty);
       setPhase({ name: e.phase } as Phase);
     };
@@ -256,9 +276,9 @@ export default function ScanPage() {
       isPdf,
       preview,
       result,
-      edits: { phase: phase.name, total, merchant, date, categoryId, itemCats, rows, editing, dirty },
+      edits: { phase: phase.name, currency: docCur, total, merchant, date, categoryId, itemCats, rows, editing, dirty },
     });
-  }, [result, phase.name, fileName, isPdf, preview, total, merchant, date, categoryId, itemCats, rows, editing, dirty]);
+  }, [result, phase.name, fileName, isPdf, preview, docCur, total, merchant, date, categoryId, itemCats, rows, editing, dirty]);
 
   const touch = () => setDirty(true);
   const reviewing = phase.name === "receipt" || phase.name === "split" || phase.name === "statement";
@@ -272,18 +292,22 @@ export default function ScanPage() {
     router.replace("/beranda");
   };
 
-  const manual = (prefill?: { amount?: number; date?: string; note?: string; categoryId?: string }) => {
+  const manual = (prefill?: { amount?: number; currency?: CurrencyCode; date?: string; note?: string; categoryId?: string }) => {
     abort.current?.abort();
     clearScanSession();
     router.replace("/beranda");
     openAddTx({ type: "expense", prefill });
   };
 
-  const save = async (items: TransactionInput[]) => {
+  const save = async (reviewed: TransactionInput[]) => {
     setSaving(true);
     setSaveError(null);
+    // Foreign amounts go as originals; the server converts them at the day's rate.
+    const items =
+      docCur === main ? reviewed : reviewed.map((i) => ({ ...i, amount: toMain(i.amount) ?? i.amount, original_amount: i.amount, original_currency: docCur }));
     try {
       const ids = await mutate(() => saveScanned(items));
+      if (docCur !== main) rememberCurrency(docCur);
       clearScanSession();
       const latest = items.reduce((m, i) => (i.transaction_date > m ? i.transaction_date : m), items[0].transaction_date);
       setTransaksiJump(latest, ids);
@@ -341,6 +365,40 @@ export default function ScanPage() {
         />
       )}
 
+      {reviewing && result && (
+        <CurrencyBar
+          cur={docCur}
+          main={main}
+          rate={rateQ.data?.rate ?? null}
+          rateDate={rateQ.data?.date ?? null}
+          failed={rateQ.isError}
+          unsure={Boolean(result.needsReview)}
+          headline={phase.name === "receipt" && total ? toMain(total) : null}
+          onChange={() => setPickCur(true)}
+        />
+      )}
+      <CurrencyPicker
+        open={pickCur}
+        onOpenChange={setPickCur}
+        title="Mata uang dokumen ini"
+        value={docCur}
+        main={main}
+        recent={recentCur}
+        onPick={(c) => {
+          // The numbers stay as printed; only their currency is corrected (86.500 read as RM becomes Rp86.500).
+          const re = (x: number) => rescaleMinor(x, docCur, c);
+          setTotal((t) => (t === null ? t : re(t)));
+          setRows((rs) => rs.map((r) => ({ ...r, amount: re(r.amount) })));
+          setResult((r) =>
+            r && { ...r, currency: c, total: r.total === null ? null : re(r.total), items: r.items.map((i) => ({ ...i, amount: re(i.amount) })), transactions: r.transactions.map((t) => ({ ...t, amount: re(t.amount) })) },
+          );
+          setDocCur(c);
+          setPickCur(false);
+          touch();
+        }}
+      />
+
+      <DocCurrency.Provider value={docCur}>
       {phase.name === "receipt" && result && (
         <ReceiptReview
           result={result}
@@ -363,7 +421,7 @@ export default function ScanPage() {
           error={saveError}
           onRetake={() => guard(() => startScan("camera"))}
           onSplit={() => setPhase({ name: "split" })}
-          onManual={() => manual({ amount: total ?? undefined, date, note: merchant || undefined, categoryId })}
+          onManual={() => manual({ amount: total ?? undefined, currency: docCur, date, note: merchant || undefined, categoryId })}
           onSave={() => {
             if (!total || total <= 0) {
               setEditing(true);
@@ -433,6 +491,8 @@ export default function ScanPage() {
         />
       )}
 
+      </DocCurrency.Provider>
+
       {phase.name === "fail" && (
         <Fail
           phase={phase}
@@ -473,6 +533,42 @@ export default function ScanPage() {
 // ---------------------------------------------------------------------------
 // pieces
 // ---------------------------------------------------------------------------
+
+/** Which currency the document is in, what it comes to, and a way to correct it. */
+function CurrencyBar(p: {
+  cur: CurrencyCode;
+  main: CurrencyCode;
+  rate: number | null;
+  rateDate: string | null;
+  failed: boolean;
+  unsure: boolean;
+  headline: number | null;
+  onChange: () => void;
+}) {
+  const foreign = p.cur !== p.main;
+  return (
+    <div className={`scan-cur${p.unsure ? " unsure" : ""}`} role="status">
+      <span className="cur-sym num" aria-hidden="true">
+        {CURRENCIES[p.cur].symbol}
+      </span>
+      <span className="col sp" style={{ gap: 0, minWidth: 0 }}>
+        <span className="s b">{p.unsure ? "Mata uangnya kurang jelas, cek lagi" : `Dalam ${CURRENCIES[p.cur].name}`}</span>
+        {foreign && (
+          <span className="s mut num">
+            {p.failed
+              ? `Kurs belum bisa diambil. Disimpan setelah kursnya ada, atau ganti ke ${CURRENCIES[p.main].name}.`
+              : p.rate === null
+                ? "Mengambil kurs…"
+                : `${p.headline !== null ? `≈ ${formatMoney(p.headline, p.main)} · ` : ""}${rateText(p.rate, p.cur, p.main)}${p.rateDate ? `\u00a0(${formatDayMonth(p.rateDate).replace(/ /g, "\u00a0")})` : ""}`}
+          </span>
+        )}
+      </span>
+      <button type="button" className="lnk s" onClick={p.onChange} aria-label={`Ganti mata uang, sekarang ${CURRENCIES[p.cur].name}`}>
+        Ganti
+      </button>
+    </div>
+  );
+}
 
 /** Fixed action bar in the thumb zone; the spacer keeps the last content clear of it. */
 function ActionBar({ children }: { children: React.ReactNode }) {
@@ -683,6 +779,8 @@ function ReceiptReview(p: {
   onManual: () => void;
   onSave: () => void;
 }) {
+  const fm = useDocMoney();
+  const docCur = useContext(DocCurrency);
   const [picking, setPicking] = useState(false);
   const [showItems, setShowItems] = useState(false);
   const items = p.result.items;
@@ -708,7 +806,7 @@ function ReceiptReview(p: {
           </div>
         </div>
         <div className="receipt-total">
-          <p className="num">{p.total ? formatRupiah(p.total) : "Rp —"}</p>
+          <p className="num">{p.total ? fm(p.total) : `${CURRENCIES[docCur].symbol} —`}</p>
           {items.length > 0 && (
             <p className={`s ${matches ? "ok-inline" : "warn-inline"}`}>
               {matches ? (
@@ -716,7 +814,7 @@ function ReceiptReview(p: {
                   <Check size={14} strokeWidth={3} aria-hidden="true" /> Cocok dengan {goods.length} barang di struk
                 </>
               ) : (
-                `Jumlah barang ${formatRupiah(itemsSum)}, beda dari total. Cek lagi.`
+                `Jumlah barang ${fm(itemsSum)}, beda dari total. Cek lagi.`
               )}
             </p>
           )}
@@ -735,7 +833,7 @@ function ReceiptReview(p: {
                       {it.name}
                       {it.qty ? <span className="mut"> × {it.qty}</span> : null}
                     </span>
-                    <span className={`num b${it.amount < 0 ? " pos" : ""}`}>{it.amount < 0 ? `−${formatRupiah(-it.amount)}` : formatRupiah(it.amount)}</span>
+                    <span className={`num b${it.amount < 0 ? " pos" : ""}`}>{it.amount < 0 ? `−${fm(-it.amount)}` : fm(it.amount)}</span>
                   </li>
                 ))}
               </ul>
@@ -748,7 +846,7 @@ function ReceiptReview(p: {
         <p className="scan-note warn" role="note">
           <AlertTriangle size={16} aria-hidden="true" />
           <span>
-            Struk ini sepertinya sudah kamu catat ({p.result.receiptMatch.description || p.result.receiptMatch.category}, {formatRupiah(p.total ?? 0)}, {formatDayMonth(p.date)}). Simpan lagi hanya kalau ini belanja yang berbeda.
+            Struk ini sepertinya sudah kamu catat ({p.result.receiptMatch.description || p.result.receiptMatch.category}, {fm(p.total ?? 0)}, {formatDayMonth(p.date)}). Simpan lagi hanya kalau ini belanja yang berbeda.
           </span>
         </p>
       )}
@@ -770,7 +868,7 @@ function ReceiptReview(p: {
       {p.editing && (
         <section className="col" style={{ gap: 14 }} aria-label="Ubah hasil baca">
           <Field label="Total" htmlFor="scan-total">
-            <AmountInput id="scan-total" value={p.total} onValueChange={p.setTotal} placeholder="0" />
+            <AmountInput id="scan-total" currency={docCur} value={p.total} onValueChange={p.setTotal} placeholder="0" />
           </Field>
           <Field label="Toko" htmlFor="scan-merchant">
             <input id="scan-merchant" className="inp" maxLength={80} value={p.merchant} onChange={(e) => p.setMerchant(e.target.value)} placeholder="Nama toko" />
@@ -785,7 +883,7 @@ function ReceiptReview(p: {
 
       <ActionBar>
         <button className="btn" type="button" onClick={p.onSave} disabled={p.saving}>
-          {p.saving ? <Spinner label="Menyimpan" /> : p.total ? `Simpan ${formatRupiah(p.total)}` : "Simpan"}
+          {p.saving ? <Spinner label="Menyimpan" /> : p.total ? `Simpan ${fm(p.total)}` : "Simpan"}
         </button>
         <button className="lnk scan-bar-link" type="button" onClick={p.onManual} disabled={p.saving}>
           Isi manual saja
@@ -834,6 +932,7 @@ function SplitReview(p: {
   error: string | null;
   onSave: (groups: Group[]) => void;
 }) {
+  const fm = useDocMoney();
   const [picking, setPicking] = useState<number | null>(null);
   const { groups, discount } = groupItems(p.result.items, p.itemCats);
   const total = sumOf(groups);
@@ -852,7 +951,7 @@ function SplitReview(p: {
                   {it.name}
                   {it.qty ? <span className="mut"> × {it.qty}</span> : null}
                 </span>
-                <span className="s mut num">{formatRupiah(it.amount)}</span>
+                <span className="s mut num">{fm(it.amount)}</span>
               </div>
               <CategoryChip cat={p.catById.get(p.itemCats[i])} onClick={() => setPicking(i)} label={`Kategori ${it.name}: ${p.catById.get(p.itemCats[i])?.name}. Ganti`} />
             </li>
@@ -873,20 +972,20 @@ function SplitReview(p: {
               <p className="s sp">
                 {c?.name ?? "Lainnya"} <span className="mut">· {g.names.length} barang</span>
               </p>
-              <p className="s b num">{formatRupiah(g.amount)}</p>
+              <p className="s b num">{fm(g.amount)}</p>
             </div>
           );
         })}
         {discount > 0 && groups[0] && (
           <p className="s mut">
-            Diskon {formatRupiah(discount)} dikurangkan dari {p.catById.get(groups[0].categoryId)?.name ?? "kategori terbesar"}.
+            Diskon {fm(discount)} dikurangkan dari {p.catById.get(groups[0].categoryId)?.name ?? "kategori terbesar"}.
           </p>
         )}
       </section>
       <ErrorNote message={p.error} />
       <ActionBar>
         <button className="btn" type="button" disabled={p.saving || !groups.length} onClick={() => p.onSave(groups)}>
-          {p.saving ? <Spinner label="Menyimpan" /> : groups.length > 1 ? `Simpan ${groups.length} transaksi · ${formatRupiah(total)}` : `Simpan ${formatRupiah(total)}`}
+          {p.saving ? <Spinner label="Menyimpan" /> : groups.length > 1 ? `Simpan ${groups.length} transaksi · ${fm(total)}` : `Simpan ${fm(total)}`}
         </button>
       </ActionBar>
       <CategorySheet
@@ -919,6 +1018,7 @@ function StatementReview(p: {
   onSave: () => void;
   onDone: () => void;
 }) {
+  const fm = useDocMoney();
   const [filter, setFilter] = useState<Filter>("all");
   const [editIndex, setEditIndex] = useState<number | null>(null);
   const [bulk, setBulk] = useState(false);
@@ -1034,7 +1134,7 @@ function StatementReview(p: {
                       type="checkbox"
                       checked={r.keep}
                       onChange={(e) => update(i, { keep: e.target.checked })}
-                      aria-label={`Simpan ${r.description}, ${sign}${formatRupiah(r.amount)}${r.date ? `, ${formatDayMonth(r.date)}` : ""}`}
+                      aria-label={`Simpan ${r.description}, ${sign}${fm(r.amount)}${r.date ? `, ${formatDayMonth(r.date)}` : ""}`}
                       aria-describedby={reason ? `why-${i}` : undefined}
                     />
                     <span className="tx-box" aria-hidden="true">
@@ -1046,7 +1146,7 @@ function StatementReview(p: {
                       <span className="tx-desc">{r.description}</span>
                       <span className={`tx-amt num${r.type === "income" ? " pos" : ""}`}>
                         {sign}
-                        {formatRupiah(r.amount)}
+                        {fm(r.amount)}
                       </span>
                     </span>
                     <span className="tx-sub">
@@ -1073,10 +1173,10 @@ function StatementReview(p: {
       <ActionBar>
         <p className="scan-bar-sum num">
           <span>
-            Masuk <b className="pos">+{formatRupiah(income)}</b>
+            Masuk <b className="pos">+{fm(income)}</b>
           </span>
           <span>
-            Keluar <b>−{formatRupiah(expense)}</b>
+            Keluar <b>−{fm(expense)}</b>
           </span>
         </p>
         <button className="btn" type="button" disabled={p.saving || !kept.length} onClick={p.onSave}>
@@ -1109,6 +1209,7 @@ function StatementReview(p: {
 }
 
 function RowEditor({ row, categories, today, onClose, onSave }: { row: Row; categories: Category[]; today: string; onClose: () => void; onSave: (patch: Partial<Row>) => void }) {
+  const docCur = useContext(DocCurrency);
   const [type, setType] = useState<TxType>(row.type);
   const [amount, setAmount] = useState<number | null>(row.amount);
   const [description, setDescription] = useState(row.description);
@@ -1137,7 +1238,7 @@ function RowEditor({ row, categories, today, onClose, onSave }: { row: Row; cate
           onChange={setType}
         />
         <Field label="Jumlah" htmlFor="row-amount" error={!amount ? "Isi jumlahnya" : undefined}>
-          <AmountInput id="row-amount" value={amount} onValueChange={setAmount} placeholder="0" />
+          <AmountInput id="row-amount" currency={docCur} value={amount} onValueChange={setAmount} placeholder="0" />
         </Field>
         <Field label="Keterangan" htmlFor="row-desc">
           <input id="row-desc" className="inp" maxLength={120} value={description} onChange={(e) => setDescription(e.target.value)} />
@@ -1280,7 +1381,7 @@ function Fail({
       {phase.total ? (
         <section className="receipt-card" style={{ gap: 8 }}>
           <p className="s mut">Yang sempat terbaca</p>
-          <p className="h2 num">Total {formatRupiah(phase.total)}</p>
+          <p className="h2 num">Total {formatMoney(phase.total)}</p>
           <button className="btn sm ghost" type="button" style={{ alignSelf: "flex-start" }} onClick={() => onManual(phase.total ?? undefined)}>
             Catat manual dengan angka ini
           </button>

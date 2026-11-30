@@ -10,7 +10,7 @@ export async function GET() {
   const categories = listCategories(auth.uid);
   return NextResponse.json(
     listPending(auth.uid).map((p) => {
-      const similar = findSimilarTransaction(auth.uid, p.occurred_date, p.type, Number(p.amount));
+      const similar = findSimilarTransaction(auth.uid, p.occurred_date, p.type, Number(p.amount), p.original_currency ? 0.02 : 0);
       return {
         ...p,
         amount: Number(p.amount),

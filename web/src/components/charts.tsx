@@ -1,7 +1,7 @@
 "use client";
 
 import { Area, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { formatRupiah } from "@/lib/money";
+import { formatMoney } from "@/lib/money";
 import type { SeriesPoint } from "@/lib/finance";
 import { useReducedMotion } from "@/lib/motion";
 
@@ -19,11 +19,11 @@ function ChartTip({ active, payload, prevLabel }: TipProps) {
   return (
     <div style={{ background: "var(--ink)", color: "var(--bg)", borderRadius: 12, padding: "6px 10px", fontSize: 12, fontWeight: 700 }}>
       <div>
-        {p.label} · {p.current == null ? "—" : formatRupiah(p.current)}
+        {p.label} · {p.current == null ? "—" : formatMoney(p.current)}
       </div>
       {p.previous != null && prevLabel && (
         <div style={{ fontWeight: 500, opacity: 0.85 }}>
-          {prevLabel}: {formatRupiah(p.previous)}
+          {prevLabel}: {formatMoney(p.previous)}
         </div>
       )}
     </div>

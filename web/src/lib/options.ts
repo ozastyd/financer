@@ -1,3 +1,5 @@
+import { CURRENCIES, type CurrencyCode, toMajor } from "./currency";
+import { idrStep, mainCurrency } from "./money";
 // Answer options for onboarding and goal forms. Values match the CHECK
 // constraints in the database schema (src/lib/db.ts).
 
@@ -88,9 +90,20 @@ export interface GoalTemplate {
   target?: number;
 }
 
-export const GOAL_TEMPLATES: GoalTemplate[] = [
-  { key: "rp1jt", label: "Rp1 juta pertama", title: "Rp1 Juta Pertamaku", icon: "dompet", target: 1_000_000 },
-  { key: "rp10jt", label: "Rp10 juta pertama", title: "Rp10 Juta Pertamaku", icon: "target", target: 10_000_000 },
+/** "Rp1 juta pertama" style milestones, sized for the main currency (RM200, RM2.000). */
+function milestone(key: string, idr: number, idrWords: string, icon: string, c: CurrencyCode): GoalTemplate {
+  const target = idrStep(idr, c);
+  const words = c === "IDR" ? idrWords : `${CURRENCIES[c].symbol}${toMajor(target, c).toLocaleString("id-ID")}`;
+  const title = c === "IDR" ? `${idrWords.replace("juta", "Juta")} Pertamaku` : `${words} Pertamaku`;
+  return { key, label: `${words} pertama`, title, icon, target };
+}
+
+/** Goal ideas for onboarding and the new-goal sheet, in the main currency. */
+export function goalTemplates(c: CurrencyCode = mainCurrency()): GoalTemplate[] {
+  return [milestone("rp1jt", 1_000_000, "Rp1 juta", "dompet", c), milestone("rp10jt", 10_000_000, "Rp10 juta", "target", c), ...OTHER_TEMPLATES];
+}
+
+const OTHER_TEMPLATES: GoalTemplate[] = [
   { key: "darurat", label: "Dana darurat", title: "Dana darurat", icon: "darurat" },
   { key: "utang", label: "Lunasin utang", title: "Lunasin utang", icon: "utang" },
   { key: "laptop", label: "Beli laptop", title: "Laptop baru", icon: "laptop" },

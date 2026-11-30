@@ -6,12 +6,37 @@
 // sessionStorage, so they survive a reload of the same browser tab.
 import { useSyncExternalStore } from "react";
 
+/** A web page the Coach read; `id` is the number the answer cites it by ("[2]"). */
+export interface CoachSource {
+  id?: string;
+  title: string;
+  url: string;
+  snippet?: string;
+}
+
+/** One step the Coach took before answering (a web search, a look in the records). */
+export interface CoachStep {
+  id: string;
+  tool: "web_search" | "cari_transaksi";
+  detail?: string;
+  state: "input-available" | "output-available" | "output-error";
+  result?: string;
+  /** How long it took, once done. */
+  ms?: number;
+  /** When this browser heard it start, for the live timer. */
+  startedAt?: number;
+}
+
 export interface Msg {
   role: "user" | "assistant";
+  /** For answers, may hold citation markers like "[1]" (see stripCitations). */
   content: string;
   source?: "ai" | "fallback";
   notice?: string;
-  sources?: { title: string; url: string }[];
+  sources?: CoachSource[];
+  steps?: CoachStep[];
+  /** Questions the Coach suggests asking next. */
+  followUps?: string[];
 }
 
 export interface CoachState {
@@ -21,6 +46,8 @@ export interface CoachState {
   input: string;
   loading: boolean;
   status: string;
+  /** Steps of the answer being written. */
+  steps: CoachStep[];
   streaming: string;
   error: string | null;
   limitedUntil: number | null;
@@ -29,9 +56,10 @@ export interface CoachState {
 
 type CoachEvent =
   | { type: "status"; text: string }
+  | { type: "tool"; step: CoachStep }
   | { type: "text"; text: string }
   | { type: "reset" }
-  | { type: "done"; source: "ai" | "fallback"; reply?: string; notice?: string; sources?: { title: string; url: string }[] };
+  | { type: "done"; source: "ai" | "fallback"; reply?: string; notice?: string; sources?: CoachSource[]; followUps?: string[] };
 
 /** What send() needs from the app at the moment of sending. */
 export interface SendContext {
@@ -41,7 +69,7 @@ export interface SendContext {
   offlineMessage: () => string;
 }
 
-const EMPTY: CoachState = { uid: null, messages: [], input: "", loading: false, status: "", streaming: "", error: null, limitedUntil: null, limitText: "" };
+const EMPTY: CoachState = { uid: null, messages: [], input: "", loading: false, status: "", steps: [], streaming: "", error: null, limitedUntil: null, limitText: "" };
 
 let state: CoachState = EMPTY;
 const listeners = new Set<() => void>();
@@ -123,6 +151,31 @@ export const newChat = () => {
 };
 export const clearLimit = () => set({ limitedUntil: null, limitText: "" });
 
+const CITATION = /\s*\[\d{1,2}(?:\s*,\s*\d{1,2})*\]/g;
+/** The answer without its "[1]" source markers, for the model and for text still streaming. */
+export const stripCitations = (text: string) => text.replace(CITATION, "");
+
+/**
+ * Splits an answer at its "[1]" / "[1][3]" / "[1, 3]" markers: each piece of
+ * text keeps the numbers that followed it, for the citation chips.
+ */
+export function citationParts(text: string): { text: string; cite?: string[] }[] {
+  const parts: { text: string; cite?: string[] }[] = [];
+  const group = /(?:\s*\[\d{1,2}(?:\s*,\s*\d{1,2})*\])+/g;
+  let at = 0;
+  for (const m of text.matchAll(group)) {
+    const cite = [...new Set(m[0].match(/\d{1,2}/g) ?? [])];
+    const before = text.slice(at, m.index);
+    // Only the sentence or line right before the marker is the claim.
+    const boundary = Math.max(before.lastIndexOf("\n"), ...[...before.matchAll(/[.!?]\s+/g)].map((b) => b.index + b[0].length - 1));
+    if (boundary >= 0) parts.push({ text: before.slice(0, boundary + 1) });
+    parts.push({ text: before.slice(boundary + 1), cite });
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) parts.push({ text: text.slice(at) });
+  return parts.filter((p) => p.text || p.cite);
+}
+
 /** The chat bubble shows plain text: drop markdown bold/italic markers and headings. */
 export function plain(text: string): string {
   return text.replace(/\*\*(.+?)\*\*/g, "$1").replace(/__(.+?)__/g, "$1").replace(/^#{1,6}\s+/gm, "").replace(/\*\*$/, "");
@@ -145,7 +198,7 @@ export async function send(text: string, ctx: SendContext) {
   if (!q || state.loading || limited) return;
   if (q.length > 2000) return set({ error: "Pertanyaan terlalu panjang (maksimal 2000 karakter)." });
   const next: Msg[] = [...state.messages, { role: "user", content: q }];
-  set({ messages: next, input: "", error: null, loading: true, status: "", streaming: "" });
+  set({ messages: next, input: "", error: null, loading: true, status: "", steps: [], streaming: "" });
   // Put the question back in the composer and drop it from the conversation.
   const giveBack = (patch: Partial<CoachState>) => set({ messages: next.slice(0, -1), input: q, ...patch });
   const ctrl = new AbortController();
@@ -165,7 +218,7 @@ export async function send(text: string, ctx: SendContext) {
     const res = await fetch("/api/coach", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: next.slice(-12).map(({ role, content }) => ({ role, content })) }),
+      body: JSON.stringify({ messages: next.slice(-12).map(({ role, content }) => ({ role, content: role === "assistant" ? stripCitations(content) : content })) }),
       signal: ctrl.signal,
     });
     if (!(res.headers.get("content-type") ?? "").includes("text/event-stream") || !res.body) {
@@ -207,9 +260,16 @@ export async function send(text: string, ctx: SendContext) {
           continue;
         }
         if (e.type === "status") set({ status: e.text });
+        else if (e.type === "tool") {
+          const step = e.step;
+          const known = state.steps.find((s) => s.id === step.id);
+          set({
+            steps: known ? state.steps.map((s) => (s.id === step.id ? { ...s, ...step } : s)) : [...state.steps, { ...step, startedAt: Date.now() }],
+          });
+        }
         else if (e.type === "text") {
           streamed = e.text;
-          set({ streaming: plain(streamed) });
+          set({ streaming: stripCitations(plain(streamed)) });
         } else if (e.type === "reset") {
           streamed = "";
           set({ streaming: "" });
@@ -218,7 +278,11 @@ export async function send(text: string, ctx: SendContext) {
     }
     const reply = done?.reply ?? streamed;
     if (!done || !reply) throw new Error("stream ended early");
-    set({ messages: [...next, { role: "assistant", content: plain(reply).trim(), source: done.source, notice: done.notice, sources: done.sources }] });
+    // Steps still open when the answer came (shouldn't happen) are shown as ended.
+    const steps = state.steps.map((s) => ({ ...s, startedAt: undefined, ...(s.state === "input-available" ? { state: "output-error" as const, result: "Terhenti" } : {}) }));
+    set({
+      messages: [...next, { role: "assistant", content: plain(reply).trim(), source: done.source, notice: done.notice, sources: done.sources, steps: steps.length ? steps : undefined, followUps: done.followUps }],
+    });
   } catch (e) {
     const reason = ctrl.signal.reason;
     if (!(reason instanceof DOMException)) console.warn("coach: request failed", e);
@@ -237,6 +301,6 @@ export async function send(text: string, ctx: SendContext) {
     clearTimeout(cap);
     clearTimeout(patience);
     if (inFlight === ctrl) inFlight = null;
-    set({ loading: false, status: "", streaming: "" });
+    set({ loading: false, status: "", steps: [], streaming: "" });
   }
 }
