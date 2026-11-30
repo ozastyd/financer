@@ -5,6 +5,7 @@
 // tabs and is on screen when they come back. Messages are also kept in
 // sessionStorage, so they survive a reload of the same browser tab.
 import { useSyncExternalStore } from "react";
+import type { LookupItem, LookupTotal } from "./coach-lookup";
 
 /** A web page the Coach read; `id` is the number the answer cites it by ("[2]"). */
 export interface CoachSource {
@@ -25,6 +26,9 @@ export interface CoachStep {
   ms?: number;
   /** When this browser heard it start, for the live timer. */
   startedAt?: number;
+  /** Records lookup: the transactions the Coach read. */
+  items?: LookupItem[];
+  total?: LookupTotal;
 }
 
 export interface Msg {

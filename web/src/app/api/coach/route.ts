@@ -3,6 +3,7 @@ import { parseBody } from "@/lib/api";
 import { COACH_SYSTEM_PROMPT, type FinancialSummary, coachCurrencyNote, fallbackReply, splitFollowUps, summaryForModel } from "@/lib/coach";
 import { SAYS_NOT_FOUND, keywordsOf, loadSummary } from "@/lib/coach-server";
 import { addDays, addMonths, todayJakarta } from "@/lib/date";
+import { type LookupItem, type LookupTotal, lookupOutcome } from "@/lib/coach-lookup";
 import { coachSearchTransactions, getUserCurrency } from "@/lib/db";
 import { formatMoney } from "@/lib/money";
 import { coachRequest } from "@/lib/schemas";
@@ -422,6 +423,9 @@ interface ToolStep {
   /** A short outcome, e.g. "4 hasil". */
   result?: string;
   ms?: number;
+  /** For a records lookup: the transactions read and their totals, shown when the step is opened. */
+  items?: LookupItem[];
+  total?: LookupTotal;
 }
 
 /** The start of a page's text for the citation preview, without markdown marks. */
@@ -432,19 +436,6 @@ function snippetOf(text: string): string | undefined {
     .replace(/\s+/g, " ")
     .trim();
   return clean ? clean.slice(0, 240) : undefined;
-}
-
-/** "3 transaksi" from a cari_transaksi result, or how it ended. */
-function lookupOutcome(result: string): { state: ToolStep["state"]; result: string } {
-  if (result.startsWith("{")) {
-    try {
-      return { state: "output-available", result: `${(JSON.parse(result) as { jumlah_cocok: number }).jumlah_cocok} transaksi` };
-    } catch {
-      // fall through
-    }
-  }
-  if (result.startsWith("Tidak ada")) return { state: "output-available", result: "Tidak ketemu" };
-  return { state: "output-error", result: "Gagal" };
 }
 
 type CoachEvent =
@@ -539,8 +530,8 @@ async function converse(uid: string, question: string, messages: ChatMessage[], 
           started = Date.now();
           send({ type: "tool", step: s });
         };
-        const finish = (state: ToolStep["state"], result: string) => {
-          if (step) send({ type: "tool", step: { ...step, state, result, ms: Date.now() - started } });
+        const finish = (state: ToolStep["state"], result: string, more?: Pick<ToolStep, "items" | "total">) => {
+          if (step) send({ type: "tool", step: { ...step, state, result, ...more, ms: Date.now() - started } });
         };
         if (call.function?.name === "cari_transaksi") {
           if (lookups >= MAX_LOOKUPS) return "Batas pencarian catatan tercapai. Jawab dengan hasil yang sudah ada.";
@@ -550,7 +541,7 @@ async function converse(uid: string, question: string, messages: ChatMessage[], 
           try {
             const result = lookUpTransactions(uid, args[i]);
             const outcome = lookupOutcome(result);
-            finish(outcome.state, outcome.result);
+            finish(outcome.state, outcome.result, { items: outcome.items, total: outcome.total });
             return result;
           } catch (e) {
             console.error("coach: transaction lookup failed", e instanceof Error ? e.message : "");

@@ -4066,3 +4066,55 @@ button.theme-row-system {
   min-height: 44px;
   padding: 0 4px;
 }
+
+/* Coach: transactions read in a "Baca catatanmu" step */
+.lookup-list {
+  margin: 2px 0 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--sf);
+}
+.lookup-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.lookup-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 0;
+}
+.lookup-list li + li {
+  border-top: 1px solid var(--line);
+}
+.lookup-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.lookup-desc {
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.lookup-meta {
+  color: var(--mut);
+  font-size: 12px;
+}
+.lookup-amt {
+  flex: none;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.lookup-total {
+  margin: 0;
+  padding: 8px 0 4px;
+  border-top: 1px solid var(--line);
+  color: var(--mut);
+  font-size: 13px;
+}
