@@ -2,6 +2,7 @@ import "server-only";
 
 import sharp from "sharp";
 import { z } from "zod";
+import { type CurrencyCode, isCurrency, toMinor } from "./currency";
 import type { Category } from "./types";
 
 // Reads receipts, bank-app screenshots and bank-statement PDFs into
@@ -34,7 +35,23 @@ export class ScanError extends Error {
 // model output
 // ---------------------------------------------------------------------------
 
-const intish = z.coerce.number().transform((n) => Math.round(Math.abs(n)));
+/** A number as the model wrote it: 67.4, "67,40", "1,067.40", "86.500" (kept as written; read per currency below). */
+const amountish = z.union([z.number(), z.string()]);
+
+/** Major units from what the model wrote. */
+function majorOf(v: number | string | null | undefined): number {
+  if (typeof v === "number") return v;
+  if (typeof v !== "string") return NaN;
+  const negative = /^\s*[-−]/.test(v);
+  const clean = v.replace(/[^\d.,]/g, "");
+  if (!/\d/.test(clean)) return NaN;
+  // A last separator followed by 1–2 digits is a decimal mark ("67,40", "86.500,00");
+  // any other separator groups thousands ("86.500", "1,200"). Same rule for every currency;
+  // toMinor drops the cents of whole-unit currencies like Rupiah.
+  const m = clean.match(/^(.*?)[.,](\d{1,2})$/);
+  const n = m ? Number(`${m[1].replace(/[.,]/g, "") || "0"}.${m[2]}`) : Number(clean.replace(/[.,]/g, ""));
+  return negative ? -n : n;
+}
 const dateish = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -43,20 +60,21 @@ const dateish = z
 
 const rawSchema = z.object({
   kind: z.enum(["receipt", "statement", "other"]).catch("other"),
+  currency: z.string().nullable().catch(null).optional(),
   merchant: z.string().max(80).nullable().catch(null),
   date: dateish,
   date_clear: z.boolean().catch(false),
-  total: intish.nullable().catch(null),
+  total: amountish.nullable().catch(null),
   category: z.string().nullable().catch(null),
   items: z
-    .array(z.object({ name: z.string().max(80), qty: z.coerce.number().nullable().catch(null), amount: z.coerce.number(), category: z.string().nullable().catch(null) }))
+    .array(z.object({ name: z.string().max(80), qty: z.coerce.number().nullable().catch(null), amount: amountish, category: z.string().nullable().catch(null) }))
     .catch([]),
   transactions: z
     .array(
       z.object({
         date: dateish,
         description: z.string().max(120).catch(""),
-        amount: z.coerce.number(),
+        amount: amountish,
         type: z.enum(["income", "expense"]).nullable().catch(null),
         category: z.string().nullable().catch(null),
       }),
@@ -84,6 +102,10 @@ export interface ScanTx {
 
 export interface ScanResult {
   kind: "receipt" | "statement" | "other";
+  /** Currency the document is in; every amount below is in its minor units. */
+  currency: CurrencyCode;
+  /** The model named a currency we don't know; amounts were read as the main currency. */
+  needsReview?: boolean;
   merchant: string | null;
   date: string | null;
   dateClear: boolean;
@@ -123,10 +145,11 @@ Kategori pengguna (pakai KODE-nya):
 ${categoryList}
 
 Balas HANYA JSON dengan bentuk:
-{"kind":"receipt"|"statement"|"other","merchant":string|null,"date":"YYYY-MM-DD"|null,"date_clear":boolean,"total":number|null,"category":KODE|null,"items":[{"name":string,"qty":number|null,"amount":number,"category":KODE}],"transactions":[{"date":"YYYY-MM-DD"|null,"description":string,"amount":number,"type":"income"|"expense","category":KODE}]}
+{"kind":"receipt"|"statement"|"other","currency":"IDR"|"MYR"|...,"merchant":string|null,"date":"YYYY-MM-DD"|null,"date_clear":boolean,"total":number|null,"category":KODE|null,"items":[{"name":string,"qty":number|null,"amount":number,"category":KODE}],"transactions":[{"date":"YYYY-MM-DD"|null,"description":string,"amount":number,"type":"income"|"expense","category":KODE}]}
 
 Aturan:
-- Semua angka dalam rupiah utuh tanpa titik/koma ribuan (Rp86.500 -> 86500).
+- Isi "currency" dengan kode ISO mata uang yang tertulis (Rp/IDR -> "IDR", RM/MYR -> "MYR", S$ -> "SGD", US$/$ -> "USD", € -> "EUR", ¥ -> "JPY", ฿ -> "THB"). Kalau tidak tertulis, tebak dari negara toko; kalau tetap tidak jelas, "IDR".
+- Semua angka berupa number dalam mata uang itu, pakai titik untuk desimal dan tanpa pemisah ribuan (Rp86.500 -> 86500, RM67.40 -> 67.4, S$1,250.50 -> 1250.5).
 - receipt: isi merchant, date, total (yang dibayar setelah diskon, bukan uang tunai/kembalian), category paling cocok untuk struk, dan items (harga baris = qty x harga satuan, diskon dikurangkan dari barang terkait kalau jelas). transactions kosong.
 - statement: isi transactions untuk setiap baris mutasi. amount selalu positif; type income untuk uang masuk (kredit/CR/+), expense untuk uang keluar (debit/DB/-). Abaikan baris saldo awal/akhir dan total. description singkat dari keterangan baris. items kosong.
 - bukti satu transaksi (transfer/pembayaran/QRIS/top up/tagihan berhasil, atau uang diterima): kind "statement" dengan TEPAT satu baris di transactions. amount = total yang benar-benar keluar atau masuk (termasuk biaya admin kalau ditulis sebagai total). type expense kalau pengguna mengirim/membayar, income kalau pengguna menerima. description singkat, misalnya "Transfer ke Budi Santoso", "QRIS Indomaret", "Top up GoPay", "Terima dari Ardhea". Jangan pakai saldo sebagai amount. Kalau statusnya gagal/dibatalkan/menunggu, kind "other".
@@ -175,8 +198,15 @@ async function callGroq(content: unknown, maxTokens: number): Promise<unknown> {
   }
 }
 
-function normalize(raw: unknown, codes: Map<string, string>, categories: Category[]): ScanResult {
+export function normalize(raw: unknown, codes: Map<string, string>, categories: Category[], main: CurrencyCode): ScanResult {
   const r = rawSchema.parse(raw);
+  const named = r.currency?.trim().toUpperCase() || null;
+  const currency: CurrencyCode = isCurrency(named) ? named : main;
+  const minor = (v: number | string | null | undefined) => {
+    const n = majorOf(v);
+    return Number.isFinite(n) ? toMinor(n, currency) : NaN;
+  };
+  const total = minor(r.total);
   const fallback = (type: "income" | "expense") =>
     categories.find((c) => c.type === type && c.name === "Lainnya")?.id ?? categories.find((c) => c.type === type)?.id ?? "";
   const pick = (code: string | null, type: "income" | "expense") => {
@@ -186,24 +216,28 @@ function normalize(raw: unknown, codes: Map<string, string>, categories: Categor
   };
   return {
     kind: r.kind,
+    currency,
+    ...(named && !isCurrency(named) ? { needsReview: true } : {}),
     merchant: r.merchant?.trim() || null,
     date: r.date,
     dateClear: r.date_clear && Boolean(r.date),
-    total: r.total && r.total > 0 ? r.total : null,
+    total: total && Math.abs(total) > 0 ? Math.abs(total) : null,
     category_id: r.kind === "receipt" ? pick(r.category, "expense") : null,
     // Discount lines count against the total (the model may give them as positive numbers).
     items: r.items
-      .filter((i) => Number.isFinite(i.amount) && Math.round(i.amount) !== 0 && i.name.trim())
+      .map((i) => ({ ...i, minor: minor(i.amount) }))
+      .filter((i) => Number.isFinite(i.minor) && i.minor !== 0 && i.name.trim())
       .map((i) => {
-        const amount = Math.round(Math.abs(i.amount));
-        const discount = i.amount < 0 || DISCOUNT_RE.test(i.name);
+        const amount = Math.abs(i.minor);
+        const discount = i.minor < 0 || DISCOUNT_RE.test(i.name);
         return { name: i.name.trim(), qty: i.qty && i.qty > 1 ? Math.round(i.qty) : null, amount: discount ? -amount : amount, category_id: pick(i.category ?? r.category, "expense") };
       }),
     transactions: r.transactions
-      .filter((t) => Number.isFinite(t.amount) && Math.abs(t.amount) > 0)
+      .map((t) => ({ ...t, minor: minor(t.amount) }))
+      .filter((t) => Number.isFinite(t.minor) && t.minor !== 0)
       .map((t) => {
-        const type = t.type ?? (t.amount < 0 ? "expense" : "income");
-        return { date: t.date, description: t.description.trim().slice(0, 120) || (type === "income" ? "Pemasukan" : "Pengeluaran"), amount: Math.round(Math.abs(t.amount)), type, category_id: pick(t.category, type) };
+        const type = t.type ?? (t.minor < 0 ? "expense" : "income");
+        return { date: t.date, description: t.description.trim().slice(0, 120) || (type === "income" ? "Pemasukan" : "Pengeluaran"), amount: Math.abs(t.minor), type, category_id: pick(t.category, type) };
       }),
   };
 }
@@ -212,7 +246,7 @@ function normalize(raw: unknown, codes: Map<string, string>, categories: Categor
 // entry points
 // ---------------------------------------------------------------------------
 
-export async function scanImage(file: Buffer, categories: Category[], today: string): Promise<ScanResult> {
+export async function scanImage(file: Buffer, categories: Category[], today: string, main: CurrencyCode = "IDR"): Promise<ScanResult> {
   let jpeg: Buffer;
   try {
     jpeg = await sharp(file, { limitInputPixels: 60_000_000 }).rotate().resize(MAX_SIDE, MAX_SIDE, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer();
@@ -227,10 +261,10 @@ export async function scanImage(file: Buffer, categories: Category[], today: str
     ],
     2500,
   );
-  return normalize(raw, codes, categories);
+  return normalize(raw, codes, categories, main);
 }
 
-export async function scanPdf(file: Buffer, password: string | undefined, categories: Category[], today: string, deadline: number): Promise<ScanResult> {
+export async function scanPdf(file: Buffer, password: string | undefined, categories: Category[], today: string, deadline: number, main: CurrencyCode = "IDR"): Promise<ScanResult> {
   const { getDocumentProxy, extractText } = await import("unpdf");
   let text: string;
   try {
@@ -263,7 +297,7 @@ export async function scanPdf(file: Buffer, password: string | undefined, catego
   if (cur.trim()) chunks.push(cur);
 
   const { codes, list } = categoryCodes(categories);
-  const merged: ScanResult = { kind: "statement", merchant: null, date: null, dateClear: false, total: null, category_id: null, items: [], transactions: [] };
+  const merged: ScanResult = { kind: "statement", currency: main, merchant: null, date: null, dateClear: false, total: null, category_id: null, items: [], transactions: [] };
   let read = 0;
   for (const [i, chunk] of chunks.entries()) {
     if (i > 0 && Date.now() > deadline) break;
@@ -272,8 +306,11 @@ export async function scanPdf(file: Buffer, password: string | undefined, catego
         await callGroq(`${instructions(list, today, "text")}\n\nIni teks rekening koran (bagian ${i + 1} dari ${chunks.length}):\n"""\n${chunk}\n"""`, 3000),
         codes,
         categories,
+        main,
       );
-      merged.transactions.push(...part.transactions);
+      if (read === 0) merged.currency = part.currency;
+      // A later part in another currency can't be mixed in; its rows are left out.
+      if (part.currency === merged.currency) merged.transactions.push(...part.transactions);
       read++;
     } catch (e) {
       // Keep what was read so far when later parts hit the rate limit.

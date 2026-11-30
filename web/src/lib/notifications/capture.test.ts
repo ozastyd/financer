@@ -24,6 +24,9 @@ describe("the notification text", () => {
     expect(captureReply(one, 1)).toBe("Masuk ke Perlu dicek: Transfer GoPay −Rp5.000");
     expect(captureReply([...one, ...one], 2)).toMatch(/^2 transaksi masuk ke Perlu dicek/);
   });
+  it("writes a foreign screenshot in its own currency", () => {
+    expect(captureReply([{ type: "expense", amount: 6740, description: "7-Eleven", date: null, category_id: null }], 1, "MYR")).toBe("Masuk ke Perlu dicek: 7-Eleven −RM67,40");
+  });
   it("explains nothing found and repeats", () => {
     expect(captureReply([], 0)).toMatch(/Tidak ada transaksi/);
     expect(captureReply(one, 0)).toMatch(/Sudah tercatat/);

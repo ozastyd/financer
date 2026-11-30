@@ -10,7 +10,7 @@ import { Spinner } from "@/components/ui/controls";
 import { CategoryIcon } from "@/components/ui/icons";
 import { relativeDayLabel } from "@/lib/date";
 import { toAppError } from "@/lib/errors";
-import { formatRupiah } from "@/lib/money";
+import { formatMoney } from "@/lib/money";
 import { SOURCES } from "@/lib/notifications/parse";
 import { api } from "@/lib/store/local";
 
@@ -126,7 +126,7 @@ function InboxCard({ item, today, onDone }: { item: InboxItem; today: string; on
     setBusy(action);
     try {
       await api(`/api/inbox/${item.id}`, "POST", action === "accept" ? { action, category_id: categoryId, type } : { action });
-      onDone(item.id, action === "accept" ? `Tersimpan: ${formatRupiah(item.amount)}.` : "Diabaikan.");
+      onDone(item.id, action === "accept" ? `Tersimpan: ${formatMoney(item.amount)}.` : "Diabaikan.");
     } catch (e) {
       const err = toAppError(e, "Gagal menyimpan. Coba lagi.");
       if (err.kind !== "session") toast.error(err.message);
@@ -135,7 +135,7 @@ function InboxCard({ item, today, onDone }: { item: InboxItem; today: string; on
   };
 
   return (
-    <article className="inbox-card" aria-label={`${income ? "Uang masuk" : "Uang keluar"} ${formatRupiah(item.amount)} dari ${appName(item.source)}`}>
+    <article className="inbox-card" aria-label={`${income ? "Uang masuk" : "Uang keluar"} ${formatMoney(item.amount)} dari ${appName(item.source)}`}>
       <div className="row" style={{ gap: 8 }}>
         <span className="s b sp">{appName(item.source)}</span>
         <span className="s mut num">
@@ -146,7 +146,7 @@ function InboxCard({ item, today, onDone }: { item: InboxItem; today: string; on
       <div className="row" style={{ alignItems: "baseline", gap: 10 }}>
         <p className={`h2 num${income ? " pos" : ""}`}>
           {income ? "+" : "−"}
-          {formatRupiah(item.amount)}
+          {formatMoney(item.amount)}
         </p>
         <button
           type="button"

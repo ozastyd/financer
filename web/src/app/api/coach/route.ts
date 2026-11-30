@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { parseBody } from "@/lib/api";
-import { COACH_SYSTEM_PROMPT, type FinancialSummary, fallbackReply } from "@/lib/coach";
+import { COACH_SYSTEM_PROMPT, type FinancialSummary, coachCurrencyNote, fallbackReply, splitFollowUps, summaryForModel } from "@/lib/coach";
 import { SAYS_NOT_FOUND, keywordsOf, loadSummary } from "@/lib/coach-server";
 import { addDays, addMonths, todayJakarta } from "@/lib/date";
-import { coachSearchTransactions } from "@/lib/db";
-import { formatRupiah } from "@/lib/money";
+import { coachSearchTransactions, getUserCurrency } from "@/lib/db";
+import { formatMoney } from "@/lib/money";
 import { coachRequest } from "@/lib/schemas";
 import { type SearchResult, searchEnabled, webSearch } from "@/lib/search";
 import { requireUser } from "@/lib/server";
@@ -168,6 +168,7 @@ Kamu punya alat web_search untuk mencari di internet secara real-time.
 - Pakai web_search kalau pengguna tanya soal membeli produk tertentu, harga, perbandingan toko, promo, atau info terbaru. Cukup 1–2 pencarian yang spesifik.
 - Untuk rencana beli barang: sebutkan kisaran harga termurah–termahal yang kamu temukan beserta nama tokonya, lalu hubungkan dengan angka di ringkasan (mampu atau tidak, dampak ke tujuan, alternatif lebih hemat seperti varian lain, barang second, atau menunggu promo).
 - Tandai harga sebagai "hasil pencarian, bisa berubah". Jangan menulis URL; daftar sumber ditampilkan otomatis oleh aplikasi.
+- Setiap hasil web_search punya nomor di kolom "no". Tepat setelah kalimat atau angka yang diambil dari hasil itu, tulis nomornya dalam kurung siku, misalnya [1] atau [2][3]. Hanya untuk info dari internet, bukan untuk angka dari catatan atau ringkasan pengguna.
 - Pertanyaan yang tidak butuh internet (misalnya ringkasan pengeluaran, transaksi pengguna, atau tips umum) jawab tanpa web_search. Transaksi pengguna dicari dengan cari_transaksi.`;
 
 /** Visible text of a reply: drops <think>…</think> blocks, including one still open. */
@@ -403,15 +404,55 @@ function runTurn(
 }
 
 interface SourceLink {
+  /** The number the model cites it by, as in "[2]". */
+  id: string;
   title: string;
   url: string;
+  /** The start of the page text, shown when the citation is opened. */
+  snippet?: string;
+}
+
+/** One step the Coach takes before answering, shown as it runs. */
+interface ToolStep {
+  id: string;
+  tool: "web_search" | "cari_transaksi";
+  /** The search words. */
+  detail?: string;
+  state: "input-available" | "output-available" | "output-error";
+  /** A short outcome, e.g. "4 hasil". */
+  result?: string;
+  ms?: number;
+}
+
+/** The start of a page's text for the citation preview, without markdown marks. */
+function snippetOf(text: string): string | undefined {
+  const clean = text
+    .replace(/#{1,6}\s*/g, "")
+    .replace(/[*_`>|]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return clean ? clean.slice(0, 240) : undefined;
+}
+
+/** "3 transaksi" from a cari_transaksi result, or how it ended. */
+function lookupOutcome(result: string): { state: ToolStep["state"]; result: string } {
+  if (result.startsWith("{")) {
+    try {
+      return { state: "output-available", result: `${(JSON.parse(result) as { jumlah_cocok: number }).jumlah_cocok} transaksi` };
+    } catch {
+      // fall through
+    }
+  }
+  if (result.startsWith("Tidak ada")) return { state: "output-available", result: "Tidak ketemu" };
+  return { state: "output-error", result: "Gagal" };
 }
 
 type CoachEvent =
   | { type: "status"; text: string }
+  | { type: "tool"; step: ToolStep }
   | { type: "text"; text: string }
   | { type: "reset" }
-  | { type: "done"; source: "ai" | "fallback"; reply?: string; notice?: string; sources?: SourceLink[] };
+  | { type: "done"; source: "ai" | "fallback"; reply?: string; notice?: string; sources?: SourceLink[]; followUps?: string[] };
 
 /** Runs the conversation, looking up the user's records or the web when the model asks to, and streams events. */
 async function converse(uid: string, question: string, messages: ChatMessage[], send: (e: CoachEvent) => void, signal: AbortSignal): Promise<{ text: string; sources: SourceLink[] }> {
@@ -429,8 +470,9 @@ async function converse(uid: string, question: string, messages: ChatMessage[], 
       deadline,
       signal,
       (visible) => {
-        shown = visible.length > 0;
-        send({ type: "text", text: visible });
+        const answer = splitFollowUps(visible).body;
+        shown = answer.length > 0;
+        send({ type: "text", text: answer });
       },
       () => {
         shown = false;
@@ -450,19 +492,24 @@ async function converse(uid: string, question: string, messages: ChatMessage[], 
         console.log(`coach: answered 'not found' or nothing without a lookup; searching the records (${kata_kunci.length} words)`);
         if (shown) send({ type: "reset" });
         send({ type: "status", text: "Mencari di catatanmu…" });
+        const step: ToolStep = { id: "records-check", tool: "cari_transaksi", detail: kata_kunci.join(", ") || undefined, state: "input-available" };
+        send({ type: "tool", step });
+        const started = Date.now();
         let result: string;
         try {
           result = lookUpTransactions(uid, { kata_kunci, batas: 10 });
         } catch (e) {
           console.error("coach: transaction lookup failed", e instanceof Error ? e.message : "");
-          return { text: msg.content, sources: [...sources.values()].slice(0, 6) };
+          send({ type: "tool", step: { ...step, state: "output-error", result: "Gagal", ms: Date.now() - started } });
+          return { text: msg.content, sources: [...sources.values()] };
         }
+        send({ type: "tool", step: { ...step, ...lookupOutcome(result), ms: Date.now() - started } });
         const call: ToolCall = { id: "records-check", type: "function", function: { name: TX_TOOL.function.name, arguments: JSON.stringify({ kata_kunci }) } };
         messages.push({ role: "assistant", content: null, tool_calls: [call] }, { role: "tool", tool_call_id: call.id, content: result });
         send({ type: "status", text: "Menyusun jawaban…" });
         continue;
       }
-      return { text: msg.content, sources: [...sources.values()].slice(0, 6) };
+      return { text: msg.content, sources: [...sources.values()] };
     }
 
     // The model wants to look something up: anything it wrote before the call is not the answer.
@@ -483,13 +530,31 @@ async function converse(uid: string, question: string, messages: ChatMessage[], 
     });
     const results = await Promise.all(
       msg.tool_calls.map(async (call, i) => {
+        // Ids are unique across rounds (the model's own call ids repeat).
+        const id = `${round}-${i}`;
+        let step: ToolStep | null = null;
+        let started = 0;
+        const begin = (s: ToolStep) => {
+          step = s;
+          started = Date.now();
+          send({ type: "tool", step: s });
+        };
+        const finish = (state: ToolStep["state"], result: string) => {
+          if (step) send({ type: "tool", step: { ...step, state, result, ms: Date.now() - started } });
+        };
         if (call.function?.name === "cari_transaksi") {
           if (lookups >= MAX_LOOKUPS) return "Batas pencarian catatan tercapai. Jawab dengan hasil yang sudah ada.";
           lookups++;
+          const terms = Array.isArray(args[i].kata_kunci) ? (args[i].kata_kunci as unknown[]).filter((t) => typeof t === "string").slice(0, 4).join(", ") : "";
+          begin({ id, tool: "cari_transaksi", detail: terms || undefined, state: "input-available" });
           try {
-            return lookUpTransactions(uid, args[i]);
+            const result = lookUpTransactions(uid, args[i]);
+            const outcome = lookupOutcome(result);
+            finish(outcome.state, outcome.result);
+            return result;
           } catch (e) {
             console.error("coach: transaction lookup failed", e instanceof Error ? e.message : "");
+            finish("output-error", "Gagal");
             return "Gagal membaca catatan. Bilang ke pengguna untuk cek di halaman Transaksi.";
           }
         }
@@ -497,13 +562,23 @@ async function converse(uid: string, question: string, messages: ChatMessage[], 
         searches++;
         const query = String(args[i].query ?? "").trim();
         if (!query) return "Kata kunci pencarian kosong.";
+        begin({ id, tool: "web_search", detail: query.slice(0, 120), state: "input-available" });
         try {
           const found: SearchResult[] = await webSearch(query);
-          for (const r of found) if (!sources.has(r.url)) sources.set(r.url, { title: r.title, url: r.url });
+          const numbered = found.map((r) => {
+            let source = sources.get(r.url);
+            if (!source) {
+              source = { id: String(sources.size + 1), title: r.title, url: r.url, snippet: snippetOf(r.text) };
+              sources.set(r.url, source);
+            }
+            return { no: Number(source.id), judul: r.title, url: r.url, tanggal: r.published, isi: r.text };
+          });
+          finish("output-available", found.length ? `${found.length} hasil` : "Tidak ada hasil");
           if (!found.length) return `Tidak ada hasil untuk "${query}".`;
-          return JSON.stringify(found.map((r) => ({ judul: r.title, url: r.url, tanggal: r.published, isi: r.text })));
+          return JSON.stringify(numbered);
         } catch (e) {
           console.error("coach: search failed", e instanceof Error ? e.message : "");
+          finish("output-error", "Gagal");
           return "Pencarian gagal. Jawab tanpa data internet dan bilang ke pengguna bahwa harga terkini belum bisa dicek.";
         }
       }),
@@ -554,18 +629,19 @@ function lookUpTransactions(uid: string, a: Record<string, unknown>): string {
     order: a.urutan === "terbesar" ? "terbesar" : "terbaru",
     limit: typeof a.batas === "number" ? a.batas : 10,
   });
+  const c = getUserCurrency(uid);
   if (r.n === 0) return `Tidak ada transaksi yang cocok (${terms.length ? `kata kunci: ${terms.join(", ")}; ` : ""}${from} sampai ${to}).`;
   return JSON.stringify({
     rentang: `${from} sampai ${to}`,
     jumlah_cocok: r.n,
-    total_pengeluaran: formatRupiah(r.expense),
-    total_pemasukan: formatRupiah(r.income),
+    total_pengeluaran: formatMoney(r.expense, c),
+    total_pemasukan: formatMoney(r.income, c),
     ditampilkan: r.rows.length,
     transaksi: r.rows.map((t) => ({
       tanggal: t.date,
       jam: t.time,
       jenis: t.type === "income" ? "pemasukan" : "pengeluaran",
-      jumlah: formatRupiah(t.amount),
+      jumlah: formatMoney(t.amount, c),
       kategori: t.category,
       keterangan: t.description,
     })),
@@ -604,8 +680,8 @@ export async function POST(req: Request) {
   const question = last.content;
   const today = todayJakarta();
   const messages: ChatMessage[] = [
-    { role: "system", content: `${COACH_SYSTEM_PROMPT}${TX_PROMPT}${searchEnabled ? SEARCH_PROMPT : ""}\n\nTanggal hari ini: ${today} (Asia/Jakarta). Kemarin: ${addDays(today, -1)}.` },
-    { role: "user", content: `Ringkasan data keuangan pengguna (JSON):\n${JSON.stringify(summary)}` },
+    { role: "system", content: `${COACH_SYSTEM_PROMPT}${TX_PROMPT}${searchEnabled ? SEARCH_PROMPT : ""}\n\nTanggal hari ini: ${today} (Asia/Jakarta). Kemarin: ${addDays(today, -1)}.\n${coachCurrencyNote(summary.currency)}` },
+    { role: "user", content: `Ringkasan data keuangan pengguna (JSON):\n${JSON.stringify(summaryForModel(summary))}` },
     { role: "assistant", content: "Oke, aku sudah baca ringkasannya." },
     ...body.messages.map((m) => ({ role: m.role, content: m.content })),
   ];
@@ -642,9 +718,10 @@ export async function POST(req: Request) {
         } else {
           send({ type: "status", text: "Lagi mikir…" });
           try {
-            const { text, sources } = await converse(auth.uid, question, messages, send, req.signal);
+            const { text: raw, sources } = await converse(auth.uid, question, messages, send, req.signal);
+            const { body: text, followUps } = splitFollowUps(raw);
             if (!text) fallback("AI tidak memberi jawaban, jadi ini jawaban otomatis dari angkamu.");
-            else send({ type: "done", source: "ai", reply: text, sources: sources.length ? sources : undefined });
+            else send({ type: "done", source: "ai", reply: text, sources: sources.length ? sources : undefined, followUps: followUps.length ? followUps : undefined });
           } catch (err) {
             if (req.signal.aborted) return;
             let notice = "Layanan AI sedang tidak tersedia, jadi ini jawaban otomatis dari angkamu.";

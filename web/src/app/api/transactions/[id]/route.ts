@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { UUID_RE, bad, parseBody } from "@/lib/api";
 import { deleteOwned, getCategory, getTransaction, updateOwned } from "@/lib/db";
+import { fxUnavailableMessage, resolveAmount, withoutFlag } from "@/lib/convert";
+import { FxUnavailable } from "@/lib/fx";
 import { categoryError } from "@/lib/rules";
 import { transactionUpdate } from "@/lib/schemas";
 import { dbError, requireUser } from "@/lib/server";
@@ -21,8 +23,29 @@ export async function PATCH(req: Request, ctx: RouteContext<"/api/transactions/[
   const err = categoryError(getCategory(auth.uid, categoryId), type as "income" | "expense");
   if (err) return bad(err);
 
+  const values = withoutFlag(input);
+  const touchesMoney = ["amount", "original_amount", "original_currency", "amount_edited"].some((k) => k in input);
+  let money = {};
+  if (touchesMoney) {
+    try {
+      money = await resolveAmount(
+        auth.uid,
+        {
+          amount: input.amount ?? current.amount,
+          transaction_date: input.transaction_date ?? current.transaction_date,
+          original_amount: "original_amount" in input ? input.original_amount : current.original_amount,
+          original_currency: "original_currency" in input ? input.original_currency : current.original_currency,
+          amount_edited: input.amount_edited,
+        },
+        current,
+      );
+    } catch (e) {
+      if (e instanceof FxUnavailable) return bad(fxUnavailableMessage(auth.uid), 503);
+      throw e;
+    }
+  }
   try {
-    updateOwned("transactions", auth.uid, id, input);
+    updateOwned("transactions", auth.uid, id, { ...values, ...money });
   } catch (e) {
     return dbError(e);
   }

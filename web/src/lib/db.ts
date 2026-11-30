@@ -1,11 +1,12 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { DashboardArgs, DashboardRaw } from "./dashboard";
 import type { RatingStats } from "./rating";
+import { type CurrencyCode, isCurrency } from "./currency";
 import type { Category, Contribution, FinancialProfile, Goal, UserProfile } from "./types";
 
 // SQLite storage with one account per person. Every row belongs to a user and
@@ -15,7 +16,7 @@ import type { Category, Contribution, FinancialProfile, Goal, UserProfile } from
 // else's goal. Amounts are whole rupiah (INTEGER).
 
 const DB_PATH = process.env.DATABASE_PATH || "./data/financer.db";
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const NOW = "(strftime('%Y-%m-%dT%H:%M:%fZ','now'))";
 
@@ -58,6 +59,63 @@ begin
       else completed_at end
   where id = ${goal};
 end;`;
+}
+
+/**
+ * v4 -> v5: multi-currency. Money columns keep meaning "minor units of the user's
+ * main currency" (Rupiah: whole Rupiah, so nothing changes). Foreign rows remember
+ * what was typed or scanned. All three original_* columns are set together or
+ * none; SQLite can't add a cross-column check later, so lib/convert enforces it.
+ * Runs on every start and is idempotent, so new and old files end up the same.
+ */
+function migrateToV5(d: DatabaseSync) {
+  const has = (t: string, c: string) => (d.prepare(`pragma table_info(${t})`).all() as { name: string }[]).some((x) => x.name === c);
+  for (const t of ["transactions", "pending_transactions"]) {
+    if (!has(t, "original_amount")) d.exec(`alter table ${t} add column original_amount integer check (original_amount is null or (original_amount > 0 and original_amount <= 1000000000000))`);
+    if (!has(t, "original_currency")) d.exec(`alter table ${t} add column original_currency text check (original_currency is null or length(original_currency) = 3)`);
+    if (!has(t, "fx_rate")) d.exec(`alter table ${t} add column fx_rate real check (fx_rate is null or fx_rate > 0)`);
+  }
+  if (!has("user_profiles", "currency")) d.exec("alter table user_profiles add column currency text not null default 'IDR' check (length(currency) = 3)");
+  d.exec(`create table if not exists fx_rates (
+  base text not null,
+  date text not null,
+  rates_json text not null,
+  source text not null,
+  fetched_at text not null,
+  primary key (base, date)
+)`);
+}
+
+/**
+ * Runs `fn` with the goal balance triggers removed, inside the caller's transaction,
+ * then puts them back. For bulk rewrites of contributions (a currency change) where
+ * updating rows one by one could pass through a negative balance.
+ */
+export function withGoalSyncPaused<T>(fn: () => T): T {
+  const d = db();
+  d.exec("drop trigger if exists goal_contributions_sync_ins; drop trigger if exists goal_contributions_sync_upd; drop trigger if exists goal_contributions_sync_del;");
+  try {
+    return fn();
+  } finally {
+    d.exec(`${syncTrigger("goal_contributions_sync_ins", "insert", "new")}
+${syncTrigger("goal_contributions_sync_upd", "update", "new")}
+${syncTrigger("goal_contributions_sync_del", "delete", "old")}`);
+  }
+}
+
+/**
+ * Full copy of the database before a risky bulk change (a main-currency switch).
+ * Kept next to the nightly backups, newest 20 only. Returns the file path.
+ */
+export function backupBeforeChange(label: string): string {
+  const dir = join(process.env.BACKUP_DIR || join(dirname(dirname(resolve(DB_PATH))), "backups"), "before-change");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "Z");
+  const file = join(dir, `financer-${stamp}-${label.replace(/[^a-z0-9-]/gi, "").slice(0, 24)}.db`);
+  db().prepare("vacuum into ?").run(file);
+  const old = readdirSync(dir).filter((f) => f.endsWith(".db")).sort().reverse().slice(20);
+  for (const f of old) rmSync(join(dir, f), { force: true });
+  return file;
 }
 
 /** v3 -> v4: transactions can record the time of day (HH:MM, Asia/Jakarta). */
@@ -236,6 +294,13 @@ create table if not exists pending_transactions (
 );
 create index if not exists pending_transactions_user_idx on pending_transactions (user_id, status, occurred_date desc);
 
+-- Beranda widgets the user picked, in their order and widths (JSON, see lib/widgets).
+create table if not exists dashboard_layouts (
+  user_id text primary key references users (id) on delete cascade,
+  layout text not null check (length(layout) <= 2000),
+  updated_at text not null default ${NOW}
+);
+
 -- "Rekam notifikasi" test mode: raw texts from allow-listed apps, to check the reader against.
 create table if not exists notification_samples (
   id text primary key,
@@ -324,6 +389,7 @@ export function db(): DatabaseSync {
   d.exec(SCHEMA);
   const pendingCols = d.prepare("pragma table_info(pending_transactions)").all() as { name: string }[];
   if (!pendingCols.some((c) => c.name === "log_hidden")) d.exec("alter table pending_transactions add column log_hidden integer not null default 0");
+  migrateToV5(d);
   // Start the reading log from the test-mode recordings made before it existed.
   d.exec(`insert or ignore into notification_reads (user_id, day, read, unread)
     select user_id, date(created_at, '+7 hours'), sum(parsed), sum(1 - parsed) from notification_samples
@@ -450,13 +516,20 @@ export function getCategory(uid: string, id: string) {
 }
 
 /** An existing transaction with the same date, type and amount (a scanned row may duplicate it). */
-export function findSimilarTransaction(uid: string, date: string, type: string, amount: number): { description: string | null; category: string } | undefined {
+/**
+ * A transaction on the same day with the same amount. `tolerance` (e.g. 0.02) widens
+ * the match for converted amounts, whose rate may differ slightly from the bank's.
+ */
+export function findSimilarTransaction(uid: string, date: string, type: string, amount: number, tolerance = 0): { description: string | null; category: string } | undefined {
   return one(
     `select t.description as description, c.name as category from transactions t join categories c on c.id = t.category_id and c.user_id = t.user_id
-     where t.user_id = ? and t.transaction_date = ? and t.type = ? and t.amount = ? limit 1`,
+     where t.user_id = ? and t.transaction_date = ? and t.type = ? and t.amount between ? and ?
+     order by abs(t.amount - ?) limit 1`,
     uid,
     date,
     type,
+    Math.floor(amount * (1 - tolerance)),
+    Math.ceil(amount * (1 + tolerance)),
     amount,
   ) as { description: string | null; category: string } | undefined;
 }
@@ -472,7 +545,9 @@ export function deleteOwnedTransactions(uid: string, ids: string[]): number {
 }
 
 export function getTransaction(uid: string, id: string) {
-  return one("select type, category_id from transactions where id = ? and user_id = ?", id, uid) as { type: string; category_id: string } | undefined;
+  return one("select type, category_id, amount, transaction_date, original_amount, original_currency, fx_rate from transactions where id = ? and user_id = ?", id, uid) as
+    | { type: string; category_id: string; amount: number; transaction_date: string; original_amount: number | null; original_currency: string | null; fx_rate: number | null }
+    | undefined;
 }
 
 /** The owner's categories, each with how often it was used in the last 90 days (most-used first in the form). */
@@ -487,7 +562,13 @@ export function listCategories(uid: string): Category[] {
 }
 
 export function getUserProfile(uid: string): UserProfile | null {
-  return (one("select display_name, age_range, occupation, financial_experience from user_profiles where user_id = ?", uid) as unknown as UserProfile) ?? null;
+  return (one("select display_name, age_range, occupation, financial_experience, currency from user_profiles where user_id = ?", uid) as unknown as UserProfile) ?? null;
+}
+
+/** The account's main currency; Rupiah until the user picks another. */
+export function getUserCurrency(uid: string): CurrencyCode {
+  const c = (one("select currency from user_profiles where user_id = ?", uid) as { currency?: string } | undefined)?.currency;
+  return isCurrency(c) ? c : "IDR";
 }
 
 export function getFinancialProfile(uid: string): FinancialProfile | null {
@@ -722,7 +803,7 @@ export function transactionsPage(uid: string, p: PageArgs) {
   params.push(limit);
   return all(
     `with filtered as (
-       select t.id, t.type, t.category_id, t.amount, t.description, t.transaction_date, t.transaction_time, t.created_at,
+       select t.id, t.type, t.category_id, t.amount, t.description, t.transaction_date, t.transaction_time, t.created_at, t.original_amount, t.original_currency, t.fx_rate,
               sum(case when t.type='income' then t.amount else -t.amount end) over (partition by t.transaction_date) as day_net
        from transactions t left join categories c on c.id = t.category_id and c.user_id = t.user_id
        where t.user_id = ?
@@ -840,18 +921,22 @@ export interface ExportRow {
   label: string;
   amount: number;
   note: string | null;
+  original_amount: number | null;
+  original_currency: string | null;
+  fx_rate: number | null;
 }
 
 /** Everything the user recorded, oldest first: transactions and goal entries. */
 export function exportRows(uid: string): ExportRow[] {
   return all(
     `select t.transaction_date as date, case t.type when 'income' then 'Pemasukan' else 'Pengeluaran' end as kind,
-            coalesce(c.name, 'Tanpa kategori') as label, t.amount as amount, t.description as note, t.created_at as created
+            coalesce(c.name, 'Tanpa kategori') as label, t.amount as amount, t.description as note, t.created_at as created,
+            t.original_amount as original_amount, t.original_currency as original_currency, t.fx_rate as fx_rate
      from transactions t left join categories c on c.id = t.category_id and c.user_id = t.user_id
      where t.user_id = ?
      union all
      select g.contribution_date, case g.kind when 'deposit' then 'Setoran tujuan' when 'withdrawal' then 'Penarikan tujuan' else 'Pemakaian tujuan' end,
-            f.title, g.amount, g.note, g.created_at
+            f.title, g.amount, g.note, g.created_at, null, null, null
      from goal_contributions g join financial_goals f on f.id = g.goal_id and f.user_id = g.user_id
      where g.user_id = ?
      order by 1, 6`,
@@ -921,6 +1006,9 @@ export interface PendingRow {
   occurred_time: string | null;
   raw_text: string | null;
   created_at: string;
+  original_amount?: number | null;
+  original_currency?: string | null;
+  fx_rate?: number | null;
 }
 
 /** Adds a read notification to the inbox; false when the same one was already added. */
@@ -928,15 +1016,33 @@ export function addPending(uid: string, p: Omit<PendingRow, "id" | "created_at">
   const r = db()
     .prepare(
       `insert or ignore into pending_transactions
-        (id, user_id, source, type, amount, description, counterparty, category_hint, maybe_transfer, occurred_date, occurred_time, raw_title, raw_text, fingerprint)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, user_id, source, type, amount, description, counterparty, category_hint, maybe_transfer, occurred_date, occurred_time, raw_title, raw_text, fingerprint, original_amount, original_currency, fx_rate)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(newId(), uid, p.source, p.type, p.amount, p.description, p.counterparty, p.category_hint, p.maybe_transfer, p.occurred_date, p.occurred_time, p.raw_title, p.raw_text, p.fingerprint);
+    .run(
+      newId(),
+      uid,
+      p.source,
+      p.type,
+      p.amount,
+      p.description,
+      p.counterparty,
+      p.category_hint,
+      p.maybe_transfer,
+      p.occurred_date,
+      p.occurred_time,
+      p.raw_title,
+      p.raw_text,
+      p.fingerprint,
+      p.original_amount ?? null,
+      p.original_currency ?? null,
+      p.fx_rate ?? null,
+    );
   return Number(r.changes) > 0;
 }
 
 const PENDING_COLUMNS =
-  "id, source, type, amount, description, counterparty, category_hint, maybe_transfer, occurred_date, occurred_time, raw_text, created_at";
+  "id, source, type, amount, description, counterparty, category_hint, maybe_transfer, occurred_date, occurred_time, raw_text, created_at, original_amount, original_currency, fx_rate";
 
 export function listPending(uid: string): PendingRow[] {
   return all(`select ${PENDING_COLUMNS} from pending_transactions where user_id = ? and status = 'pending' order by occurred_date desc, occurred_time desc, created_at desc limit 200`, uid) as unknown as PendingRow[];
@@ -954,7 +1060,17 @@ export function getPending(uid: string, id: string): PendingRow | undefined {
 export function acceptPending(
   uid: string,
   id: string,
-  record: { type: "income" | "expense"; category_id: string; amount: number; description: string | null; transaction_date: string; transaction_time: string | null },
+  record: {
+    type: "income" | "expense";
+    category_id: string;
+    amount: number;
+    description: string | null;
+    transaction_date: string;
+    transaction_time: string | null;
+    original_amount?: number | null;
+    original_currency?: string | null;
+    fx_rate?: number | null;
+  },
 ): string {
   const txId = newId();
   tx(() => {
@@ -993,6 +1109,45 @@ export function notificationHistory(uid: string, limit = 30): HistoryRow[] {
 
 export function hideFromHistory(uid: string, id: string): number {
   return Number(db().prepare("update pending_transactions set log_hidden = 1 where id = ? and user_id = ?").run(id, uid).changes);
+}
+
+export function getDashboardLayout(uid: string): unknown | null {
+  const row = one("select layout from dashboard_layouts where user_id = ?", uid) as { layout: string } | undefined;
+  if (!row) return null;
+  try {
+    return JSON.parse(row.layout);
+  } catch {
+    return null;
+  }
+}
+
+export function saveDashboardLayout(uid: string, layout: unknown) {
+  db()
+    .prepare(
+      `insert into dashboard_layouts (user_id, layout, updated_at) values (?, ?, ?)
+       on conflict (user_id) do update set layout = excluded.layout, updated_at = excluded.updated_at`,
+    )
+    .run(uid, JSON.stringify(layout), now());
+}
+
+export function resetDashboardLayout(uid: string) {
+  db().prepare("delete from dashboard_layouts where user_id = ?").run(uid);
+}
+
+/** The latest transactions with their category, for the "Transaksi terakhir" widget. */
+export function recentTransactions(uid: string, limit = 5) {
+  return all(
+    `select t.id, t.type, t.amount, t.description, t.transaction_date, t.transaction_time, t.original_amount, t.original_currency, t.fx_rate, c.name as category, c.icon
+     from transactions t join categories c on c.id = t.category_id and c.user_id = t.user_id
+     where t.user_id = ? order by t.transaction_date desc, t.transaction_time desc, t.created_at desc limit ?`,
+    uid,
+    limit,
+  ) as unknown as { id: string; type: "income" | "expense"; amount: number; description: string | null; transaction_date: string; transaction_time: string | null; original_amount: number | null; original_currency: string | null; fx_rate: number | null; category: string; icon: string }[];
+}
+
+/** Days with at least one record between `from` and `to` (inclusive). */
+export function recordedDays(uid: string, from: string, to: string): string[] {
+  return (all("select distinct transaction_date as d from transactions where user_id = ? and transaction_date between ? and ?", uid, from, to) as { d: string }[]).map((r) => r.d);
 }
 
 export function addSample(uid: string, s: { package_name: string; title: string | null; text: string | null; parsed: boolean; posted_at: string | null }) {

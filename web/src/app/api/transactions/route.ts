@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { bad, parseBody } from "@/lib/api";
 import { isValidDate } from "@/lib/date";
 import { getCategory, insertOwned, newId, transactionsPage } from "@/lib/db";
+import { fxUnavailableMessage, resolveAmount, withoutFlag } from "@/lib/convert";
+import { FxUnavailable } from "@/lib/fx";
 import { categoryError } from "@/lib/rules";
 import { transactionInput } from "@/lib/schemas";
 import { dbError, requireUser } from "@/lib/server";
@@ -37,9 +39,17 @@ export async function POST(req: Request) {
   const err = categoryError(getCategory(auth.uid, input.category_id), input.type);
   if (err) return bad(err);
 
+  const row = withoutFlag(input);
+  let money;
+  try {
+    money = await resolveAmount(auth.uid, input);
+  } catch (e) {
+    if (e instanceof FxUnavailable) return bad(fxUnavailableMessage(auth.uid), 503);
+    throw e;
+  }
   const id = newId();
   try {
-    insertOwned("transactions", auth.uid, { id, ...input });
+    insertOwned("transactions", auth.uid, { id, ...row, ...money });
   } catch (e) {
     return dbError(e);
   }

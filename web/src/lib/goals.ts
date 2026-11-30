@@ -1,5 +1,5 @@
 import { addMonths, monthsBetween } from "./date";
-import { percent, roundDownTo, roundUpTo } from "./money";
+import { idrStep, percent, roundDownTo, roundUpTo } from "./money";
 import type { Contribution, Goal } from "./types";
 
 /** Monthly amounts are rounded up to this step so the plan still lands on time. */
@@ -18,10 +18,10 @@ export function monthsUntil(targetDate: string, today: string): number {
   return Math.max(1, monthsBetween(today, targetDate));
 }
 
-/** Monthly saving needed to reach `remaining` within `months` (rounded up to Rp5.000). */
+/** Monthly saving needed to reach `remaining` within `months` (rounded up to Rp5.000 or the main currency's equivalent). */
 export function requiredMonthly(remaining: number, months: number): number {
   if (remaining <= 0) return 0;
-  return roundUpTo(Math.ceil(remaining / Math.max(1, months)), MONTHLY_STEP);
+  return roundUpTo(Math.ceil(remaining / Math.max(1, months)), idrStep(MONTHLY_STEP));
 }
 
 export interface Completion {
@@ -65,10 +65,10 @@ export function rhythmOptions(goal: Goal, today: string): RhythmOption[] {
   const base = goal.monthly_plan ?? onTime;
   if (base > 0) {
     const raw = base * 0.85;
-    let lighter = roundDownTo(raw, 50_000);
-    if (lighter <= 0) lighter = roundDownTo(raw, MONTHLY_STEP);
+    let lighter = roundDownTo(raw, idrStep(50_000));
+    if (lighter <= 0) lighter = roundDownTo(raw, idrStep(MONTHLY_STEP));
     if (lighter > 0 && lighter < base) push(lighter, "lighter");
-    const faster = roundUpTo(base * 1.25, 50_000);
+    const faster = roundUpTo(base * 1.25, idrStep(50_000));
     const soonest = Math.min(...options.map((o) => o.months));
     const fasterMonths = estimateCompletion(remaining, faster, today)?.months ?? Infinity;
     if (faster > base && fasterMonths < soonest) push(faster, "faster");

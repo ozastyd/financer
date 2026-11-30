@@ -12,7 +12,7 @@ import { IPhoneRecord } from "./iphone-record";
 import NotificationStack, { type StackNotification } from "./kokonutui/notification-stack";
 import { type NativeStatus, nativeApp } from "@/lib/native";
 import { relativeDayLabel } from "@/lib/date";
-import { formatRupiah } from "@/lib/money";
+import { formatMoney } from "@/lib/money";
 import { SOURCES } from "@/lib/notifications/parse";
 import { api } from "@/lib/store/local";
 
@@ -339,7 +339,7 @@ function toCard(item: HistoryItem): StackNotification {
   return {
     id: item.id,
     app: appLabel(item.source),
-    title: `${income ? "+" : "−"}${formatRupiah(item.amount)}`,
+    title: `${income ? "+" : "−"}${formatMoney(item.amount)}`,
     body: item.description || (income ? "Uang masuk" : "Uang keluar"),
     time: [relativeDayLabel(item.occurred_date), item.occurred_time].filter(Boolean).join(" · "),
     tag: STATUS_TAG[item.status],

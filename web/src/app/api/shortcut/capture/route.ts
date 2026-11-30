@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { todayJakarta } from "@/lib/date";
-import { addPending, deviceByTokenHash, listCategories, touchDevice } from "@/lib/db";
+import { resolveAmount } from "@/lib/convert";
+import { addPending, deviceByTokenHash, getUserCurrency, listCategories, touchDevice } from "@/lib/db";
+import { FxUnavailable } from "@/lib/fx";
 import { captureItems, captureReply } from "@/lib/notifications/capture";
 import { occurredAt } from "@/lib/notifications/ingest";
 import { ScanError, scanEnabled, scanImage } from "@/lib/scan";
@@ -72,16 +74,24 @@ export async function POST(req: Request) {
   const buf = image.buf;
   const categories = listCategories(device.user_id);
   try {
-    const result = await scanImage(buf, categories, todayJakarta());
+    const main = getUserCurrency(device.user_id);
+    const result = await scanImage(buf, categories, todayJakarta(), main);
     const items = captureItems(result);
     const at = occurredAt(undefined);
     const imageHash = createHash("sha256").update(buf).digest("hex");
+    // A foreign screenshot goes to "Perlu dicek" already converted, keeping what it said.
+    const money = await Promise.all(
+      items.map((it) => {
+        const date = it.date && it.date <= at.date ? it.date : at.date;
+        return resolveAmount(device.user_id, { amount: it.amount, transaction_date: date, original_amount: it.amount, original_currency: result.currency });
+      }),
+    );
     let added = 0;
     items.forEach((it, i) => {
       const isNew = addPending(device.user_id, {
         source: "screenshot",
         type: it.type,
-        amount: it.amount,
+        ...money[i],
         description: it.description.slice(0, 120),
         counterparty: null,
         category_hint: categories.find((c) => c.id === it.category_id)?.name ?? null,
@@ -95,8 +105,9 @@ export async function POST(req: Request) {
       if (isNew) added++;
     });
     log(req, 200, `found ${items.length}, added ${added}`);
-    return text(captureReply(items, added));
+    return text(captureReply(items, added, result.currency));
   } catch (e) {
+    if (e instanceof FxUnavailable) return text("Kurs mata uangnya belum bisa diambil. Coba lagi sebentar lagi.", 503);
     if (e instanceof ScanError) return text(e.code === "busy" ? "Sedang ramai. Coba lagi sebentar lagi." : "Layar ini belum bisa dibaca. Coba lagi.", e.code === "busy" ? 429 : 422);
     console.error("shortcut capture: failed", e instanceof Error ? e.name : "");
     return text("Gagal membaca layar. Coba lagi.", 502);

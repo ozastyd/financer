@@ -525,7 +525,7 @@ export default function NotificationStack({
 
       <ol
         aria-label={label}
-        className="relative transition-[height] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
+        className="relative [transition:height_0.5s_var(--ease-spring)] motion-reduce:transition-none"
         ref={listRef}
         style={{ height: stackHeight }}
         // Focus lands here when the last card is dismissed from the keyboard.
@@ -543,7 +543,7 @@ export default function NotificationStack({
 
           return (
             <li
-              className="absolute inset-x-0 top-0 origin-top transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-opacity"
+              className="absolute inset-x-0 top-0 origin-top [transition:transform_0.5s_var(--ease-spring),opacity_0.25s_var(--ease-out)] motion-reduce:transition-opacity"
               data-id={item.id}
               key={item.id}
               style={{

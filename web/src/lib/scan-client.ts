@@ -45,6 +45,9 @@ export interface ScanTx {
 
 export interface ScanResult {
   kind: "receipt" | "statement" | "other";
+  /** The document's currency; amounts are in its minor units. Missing on reviews saved before this existed. */
+  currency?: string;
+  needsReview?: boolean;
   source: "image" | "pdf";
   merchant: string | null;
   date: string | null;
@@ -151,10 +154,33 @@ export class ScanFailure extends Error {
   }
 }
 
+/**
+ * Camera photos are often 3–8 MB; the server reads them at 1280 px anyway.
+ * Shrinking on the phone first turns a long upload on mobile data into a short one.
+ * Falls back to the original file if the browser can't decode it (e.g. HEIC).
+ */
+async function shrinkForUpload(file: File, max = 1600): Promise<File> {
+  if (!file.type.startsWith("image/") || file.size < 400_000) return file;
+  try {
+    const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, "image/jpeg", 0.85));
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], file.name.replace(/\.\w+$/, "") + ".jpg", { type: "image/jpeg" });
+  } catch {
+    return file;
+  }
+}
+
 export async function scanFile(file: File, password: string | undefined, signal: AbortSignal): Promise<ScanResult> {
   if (isOffline()) throw new ScanFailure("offline", MESSAGES.offline);
   const form = new FormData();
-  form.set("file", file);
+  form.set("file", await shrinkForUpload(file));
   if (password) form.set("password", password);
   let res: Response;
   try {

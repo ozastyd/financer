@@ -14,8 +14,8 @@ import { Sheet } from "./ui/sheet";
 import { formatLongDate, formatMonthYear, isValidDate } from "@/lib/date";
 import { toAppError } from "@/lib/errors";
 import { type RhythmOption, estimateCompletion, goalRemaining, milestoneCrossed, monthStatus, rhythmOptions } from "@/lib/goals";
-import { MAX_AMOUNT, formatRupiah } from "@/lib/money";
-import { GOAL_ICONS, GOAL_TEMPLATES, labelOf } from "@/lib/options";
+import { MAX_AMOUNT, formatMoney, shortMoney } from "@/lib/money";
+import { GOAL_ICONS, goalTemplates, labelOf } from "@/lib/options";
 import { contributionError } from "@/lib/rules";
 import { contributionInput, firstError, goalInput } from "@/lib/schemas";
 import type { Category, Contribution, Goal } from "@/lib/types";
@@ -76,7 +76,7 @@ function GoalForm({ goal, template, onDirty, onDone }: { goal?: Goal; template?:
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pickIcon, setPickIcon] = useState(false);
-  const tpl = GOAL_TEMPLATES.find((t) => t.key === template);
+  const tpl = goalTemplates().find((t) => t.key === template);
   const {
     register,
     control,
@@ -160,7 +160,7 @@ function GoalForm({ goal, template, onDirty, onDone }: { goal?: Goal; template?:
   };
 
   const applyTemplate = (key: string) => {
-    const t = GOAL_TEMPLATES.find((x) => x.key === key);
+    const t = goalTemplates().find((x) => x.key === key);
     if (!t) return;
     setValue("title", t.title, { shouldValidate: true, shouldDirty: true });
     setValue("category", t.icon, { shouldDirty: true });
@@ -175,7 +175,7 @@ function GoalForm({ goal, template, onDirty, onDone }: { goal?: Goal; template?:
             Mulai dari contoh
           </p>
           <div className="wrap" role="group" aria-labelledby="tpl-label">
-            {GOAL_TEMPLATES.map((t) => (
+            {goalTemplates().map((t) => (
               <Chip key={t.key} on={title === t.title} check onClick={() => applyTemplate(t.key)}>
                 {t.label}
               </Chip>
@@ -279,13 +279,6 @@ const KIND_NAME: Record<MoneyKind, string> = { deposit: "Setoran", withdrawal: "
 /** Expense category a goal's money is most likely spent on. */
 const SPEND_CATEGORY: Record<string, string> = { laptop: "belanja", motor: "transport", liburan: "hiburan", pendidikan: "pendidikan", utang: "utang" };
 
-function shortRupiah(n: number): string {
-  const a = Math.abs(n);
-  if (a >= 1_000_000) return `Rp${(a / 1_000_000).toLocaleString("id-ID", { maximumFractionDigits: 1 })} jt`;
-  if (a >= 1_000) return `Rp${Math.round(a / 1_000).toLocaleString("id-ID")} rb`;
-  return formatRupiah(a);
-}
-
 interface MoneySheetProps {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -322,7 +315,7 @@ export function ContributionSheet({ open, onOpenChange, goal, kind, item }: Mone
       open={open}
       onOpenChange={onOpenChange}
       title={title}
-      subtitle={`${goal.title} · saldo ${formatRupiah(goal.current_amount)}`}
+      subtitle={`${goal.title} · saldo ${formatMoney(goal.current_amount)}`}
       dirty={mode === "form" && dirty}
       discardText="Jumlah yang sedang kamu isi belum disimpan."
     >
@@ -385,7 +378,7 @@ function ContributionDetail({ goal, item, onEdit, onDone }: { goal: Goal; item: 
         </span>
         <p className={`num tx-detail-amt${deposit ? " pos" : ""}`}>
           {deposit ? "+" : "−"}
-          {formatRupiah(item.amount)}
+          {formatMoney(item.amount)}
         </p>
         <p className="t b">{item.note || KIND_NAME[item.kind]}</p>
       </div>
@@ -468,8 +461,8 @@ function ContributionForm({ goal, kind, edit, onDirty, onDone }: { goal: Goal; k
   // Quick amounts: what keeps this month's rhythm, and what finishes the goal.
   const quick: { label: string; value: number }[] = [];
   if (kind === "deposit" && !edit) {
-    if (month && month.left > 0) quick.push({ label: `Bulan ini ${shortRupiah(month.left)}`, value: month.left });
-    if (remaining > 0 && remaining !== month?.left) quick.push({ label: `Lunasi ${shortRupiah(remaining)}`, value: remaining });
+    if (month && month.left > 0) quick.push({ label: `Bulan ini ${shortMoney(month.left)}`, value: month.left });
+    if (remaining > 0 && remaining !== month?.left) quick.push({ label: `Lunasi ${shortMoney(remaining)}`, value: remaining });
   }
   const max = kind === "deposit" ? undefined : edit ? goal.current_amount + edit.amount : goal.current_amount;
 
@@ -505,15 +498,15 @@ function ContributionForm({ goal, kind, edit, onDirty, onDone }: { goal: Goal; k
       const id = await mutate((s) => s.addContribution(goal.id, parsed.data));
       onDone();
       const value = parsed.data.amount;
-      let message = `${KIND_NAME[kind]} ${formatRupiah(value)} tercatat.`;
+      let message = `${KIND_NAME[kind]} ${formatMoney(value)} tercatat.`;
       if (kind === "deposit") {
         const after = goal.current_amount + value;
         const crossed = milestoneCrossed(goal.target_amount, goal.current_amount, after);
         if (after >= goal.target_amount) message = `Tujuan tercapai! ${goal.title} sudah terkumpul penuh.`;
-        else if (crossed) message = `${formatRupiah(value)} masuk. Sudah ${crossed}% jalan, lanjutkan!`;
-        else if (month && month.left > 0 && value >= month.left) message = `${formatRupiah(value)} masuk. Ritme bulan ini sudah aman.`;
+        else if (crossed) message = `${formatMoney(value)} masuk. Sudah ${crossed}% jalan, lanjutkan!`;
+        else if (month && month.left > 0 && value >= month.left) message = `${formatMoney(value)} masuk. Ritme bulan ini sudah aman.`;
       } else if (kind === "spend") {
-        message = record ? `Dipakai ${formatRupiah(value)}, dicatat di Transaksi.` : `Dipakai ${formatRupiah(value)}.`;
+        message = record ? `Dipakai ${formatMoney(value)}, dicatat di Transaksi.` : `Dipakai ${formatMoney(value)}.`;
       }
       toast.success(message, {
         label: "Urungkan",
@@ -539,7 +532,7 @@ function ContributionForm({ goal, kind, edit, onDirty, onDone }: { goal: Goal; k
   let submitLabel = "Simpan perubahan";
   if (!edit) {
     const verb = kind === "deposit" ? "Setor" : kind === "withdrawal" ? "Tarik" : "Pakai";
-    submitLabel = amount ? `${verb} ${formatRupiah(amount)}` : kind === "spend" ? "Pakai uangnya" : verb;
+    submitLabel = amount ? `${verb} ${formatMoney(amount)}` : kind === "spend" ? "Pakai uangnya" : verb;
   }
 
   return (
@@ -551,7 +544,7 @@ function ContributionForm({ goal, kind, edit, onDirty, onDone }: { goal: Goal; k
       }}
       noValidate
     >
-      <Field label="Jumlah" htmlFor="c-amount" hint={max !== undefined ? `Maksimal ${formatRupiah(max)}` : undefined}>
+      <Field label="Jumlah" htmlFor="c-amount" hint={max !== undefined ? `Maksimal ${formatMoney(max)}` : undefined}>
         <AmountInput id="c-amount" placeholder="Misalnya 500.000" value={amount} onValueChange={setAmount} />
       </Field>
       {quick.length > 0 && (
@@ -652,7 +645,7 @@ const KIND_TAG: Record<RhythmOption["kind"], string> = { on_time: "Tepat waktu",
 
 export function RhythmSheet({ open, onOpenChange, goal }: { open: boolean; onOpenChange: (o: boolean) => void; goal: Goal }) {
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} title="Ritme nabung" subtitle={`${goal.title} · kurang ${formatRupiah(goalRemaining(goal))}`}>
+    <Sheet open={open} onOpenChange={onOpenChange} title="Ritme nabung" subtitle={`${goal.title} · kurang ${formatMoney(goalRemaining(goal))}`}>
       <RhythmForm key={String(open)} goal={goal} onDone={() => onOpenChange(false)} />
     </Sheet>
   );
@@ -690,7 +683,7 @@ function RhythmForm({ goal, onDone }: { goal: Goal; onDone: () => void }) {
     setError(null);
     try {
       await mutate((s) => s.updateGoal(goal.id, { monthly_plan: chosen }));
-      toast.success(`Ritme nabung ${formatRupiah(chosen)} per bulan tersimpan.`);
+      toast.success(`Ritme nabung ${formatMoney(chosen)} per bulan tersimpan.`);
       onDone();
     } catch (e) {
       setError(failMessage(e, SAVE_FAILED));
@@ -721,7 +714,7 @@ function RhythmForm({ goal, onDone }: { goal: Goal; onDone: () => void }) {
               }}
             >
               <span className="col" style={{ gap: 0 }}>
-                <span className="h3 num">{formatRupiah(o.monthly)} / bulan</span>
+                <span className="h3 num">{formatMoney(o.monthly)} / bulan</span>
                 <span className={`s${on ? "" : " mut"}`} style={{ fontWeight: 500 }}>
                   {o.months} bulan · selesai {formatMonthYear(o.date)}
                 </span>
@@ -738,13 +731,13 @@ function RhythmForm({ goal, onDone }: { goal: Goal; onDone: () => void }) {
         <AmountInput id="r-custom" placeholder="Jumlah per bulan" value={custom} onValueChange={setCustom} />
       </Field>
       <p className="sr-only" aria-live="polite">
-        {custom ? `Jumlah sendiri ${formatRupiah(custom)} per bulan dipilih.` : ""}
+        {custom ? `Jumlah sendiri ${formatMoney(custom)} per bulan dipilih.` : ""}
       </p>
       <p className="s mut pretty">Telat itu nggak apa-apa. Perkiraan dibulatkan ke bulan penuh dan belum termasuk bunga tabungan.</p>
       <div className="sheet-foot">
         <ErrorNote message={error} />
         <button className="btn" type="button" disabled={busy || !chosen} onClick={save}>
-          {busy ? <Spinner label="Menyimpan" /> : chosen ? `Pakai ${formatRupiah(chosen)} / bulan` : "Pakai ritme ini"}
+          {busy ? <Spinner label="Menyimpan" /> : chosen ? `Pakai ${formatMoney(chosen)} / bulan` : "Pakai ritme ini"}
         </button>
       </div>
     </div>

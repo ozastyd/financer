@@ -77,3 +77,17 @@ export function usePresence(open: boolean, exitMs: number): { mounted: boolean; 
 
   return { mounted: mounted || open, closing: !open && mounted };
 }
+
+/* Springs for Motion (motion/react), so its animations feel like the CSS ones. */
+
+/** UIKit's default: critically damped, no overshoot. Sheets, folds, lists. */
+export const IOS_SMOOTH = { type: "spring", duration: 0.45, bounce: 0 } as const;
+
+/** A small settle for things that pop in: badges, icons, popovers. */
+export const IOS_SNAPPY = { type: "spring", duration: 0.38, bounce: 0.18 } as const;
+
+/** Exits are quicker than entrances and accelerate away. */
+export const IOS_EXIT = { duration: 0.16, ease: [0.4, 0, 1, 1] } as const;
+
+/** Opacity never springs; it rides alongside the movement. */
+export const IOS_FADE = { duration: 0.2, ease: [0.22, 1, 0.36, 1] } as const;

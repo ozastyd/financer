@@ -1,18 +1,19 @@
 import { createHash } from "node:crypto";
 import { type FinancialSummary, suggestQuestions, summaryFromDashboard } from "./coach";
-import { formatShort } from "./money";
+import { formatShortMoney } from "./money";
 import { dashboardArgs, parseDashboard } from "./dashboard";
 import { startOfMonth, todayJakarta } from "./date";
-import { dashboard, getFinancialProfile, listCategories, listGoals } from "./db";
+import { dashboard, getFinancialProfile, getUserCurrency, listCategories, listGoals } from "./db";
 
 /** The user's figures for this month, as the AI Coach reads them (totals from the database, never the full history). */
 export function loadSummary(uid: string): FinancialSummary {
   const today = todayJakarta();
-  return summaryFromDashboard(
+  const summary = summaryFromDashboard(
     { financial: getFinancialProfile(uid), categories: listCategories(uid), goals: listGoals(uid, startOfMonth(today)) },
     parseDashboard(dashboard(uid, dashboardArgs("month", today))),
     today,
   );
+  return { ...summary, currency: getUserCurrency(uid) };
 }
 
 const SUGGEST_PROMPT = `Kamu menyiapkan 3 contoh pertanyaan yang bisa diketuk pengguna untuk memulai obrolan dengan AI Coach keuangan di aplikasi Financer (anak muda Indonesia).
@@ -28,6 +29,7 @@ Balas hanya JSON: {"questions":["...","...","..."]}`;
 
 /** The user's figures as short Indonesian facts, amounts already written the way the questions should show them. */
 export function suggestFacts(s: FinancialSummary): string {
+  const formatShort = (minor: number) => formatShortMoney(minor, s.currency ?? "IDR");
   const f: string[] = [];
   const m = s.this_month;
   const p = s.profile;

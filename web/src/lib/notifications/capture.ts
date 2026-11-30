@@ -1,6 +1,8 @@
 // iPhone "Ketuk 2x belakang iPhone": a screenshot sent by the Financer shortcut
 // is read by the scan, and what it finds goes to "Perlu dicek". These helpers
 // decide what to add and what the shortcut shows as its notification.
+import type { CurrencyCode } from "../currency";
+import { formatMoney } from "../money";
 import type { ScanResult } from "../scan";
 
 export interface CaptureItem {
@@ -22,13 +24,11 @@ export function captureItems(r: Pick<ScanResult, "kind" | "merchant" | "date" | 
   return [];
 }
 
-const rupiah = (n: number) => `Rp${n.toLocaleString("id-ID")}`;
-
-/** One short line for the iPhone notification the shortcut shows. */
-export function captureReply(items: CaptureItem[], added: number): string {
+/** One short line for the iPhone notification the shortcut shows; amounts in the screenshot's currency. */
+export function captureReply(items: CaptureItem[], added: number, currency: CurrencyCode = "IDR"): string {
   if (!items.length) return "Tidak ada transaksi terbaca di layar ini. Coba di halaman bukti transaksi.";
   if (!added) return "Sudah tercatat sebelumnya. Cek di Financer › Perlu dicek.";
   const first = items[0];
-  const line = `${first.description} ${first.type === "income" ? "+" : "−"}${rupiah(first.amount)}`;
+  const line = `${first.description} ${first.type === "income" ? "+" : "−"}${formatMoney(first.amount, currency)}`;
   return added === 1 ? `Masuk ke Perlu dicek: ${line}` : `${added} transaksi masuk ke Perlu dicek, mulai dari ${line}`;
 }

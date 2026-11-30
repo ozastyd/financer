@@ -1,7 +1,7 @@
 import { formatMonthYear } from "./date";
 import { estimateCompletion } from "./goals";
-import { formatRupiah, roundDownTo } from "./money";
-import { GOAL_TEMPLATES } from "./options";
+import { formatMoney, idrStep, roundDownTo } from "./money";
+import { goalTemplates } from "./options";
 import type { FinancialProfile } from "./types";
 
 export interface RecommendedGoal {
@@ -46,8 +46,8 @@ export function buildStartingProfile(fp: FinancialProfile, today: string): Start
   if (fp.monthly_income > 0 && (fp.income_frequency === "bulanan" || fp.income_frequency === "mingguan")) {
     strengths.push("Pemasukan rutin");
   }
-  if (fp.current_savings > 0) strengths.push(`Sudah punya tabungan ${formatRupiah(fp.current_savings)}`);
-  if (income > 0 && surplus > 0) strengths.push(`Pemasukan lebih besar dari pengeluaran (sisa ${formatRupiah(surplus)} per bulan)`);
+  if (fp.current_savings > 0) strengths.push(`Sudah punya tabungan ${formatMoney(fp.current_savings)}`);
+  if (income > 0 && surplus > 0) strengths.push(`Pemasukan lebih besar dari pengeluaran (sisa ${formatMoney(surplus)} per bulan)`);
   if (fp.existing_debt === 0 && fp.uses_paylater !== "sering") strengths.push("Tidak punya utang");
   if (fp.tracks_expenses === "rutin") strengths.push("Sudah biasa mencatat pengeluaran");
   if (fp.saves_regularly === "rutin") strengths.push("Sudah rutin menabung");
@@ -62,15 +62,17 @@ export function buildStartingProfile(fp: FinancialProfile, today: string): Start
         : `Tabunganmu baru cukup untuk ${fmtMonths(emergencyMonths)} bulan pengeluaran`,
     );
   }
-  if (fp.existing_debt > 0) improvements.push(`Ada utang ${formatRupiah(fp.existing_debt)} yang perlu dilunasi`);
+  if (fp.existing_debt > 0) improvements.push(`Ada utang ${formatMoney(fp.existing_debt)} yang perlu dilunasi`);
   if (fp.impulse_buying === "sering") improvements.push("Belanja impulsif masih sering");
   if (fp.uses_paylater === "sering") improvements.push("PayLater masih sering dipakai");
   if (fp.tracks_expenses === "tidak") improvements.push("Belum rutin mencatat pengeluaran");
 
-  const monthly = surplus > 0 ? Math.max(roundDownTo(surplus * 0.5, 50_000), roundDownTo(surplus * 0.5, 5_000)) : 0;
+  const monthly = surplus > 0 ? Math.max(roundDownTo(surplus * 0.5, idrStep(50_000)), roundDownTo(surplus * 0.5, idrStep(5_000))) : 0;
+  const firstMilestone = goalTemplates().find((g) => g.key === "rp1jt")!.target!;
+  const secondMilestone = goalTemplates().find((g) => g.key === "rp10jt")!.target!;
 
   const pick = (key: string, target: number, reason: string): RecommendedGoal => {
-    const t = GOAL_TEMPLATES.find((g) => g.key === key)!;
+    const t = goalTemplates().find((g) => g.key === key)!;
     const c = monthly > 0 ? estimateCompletion(target, monthly, today) : null;
     return {
       key,
@@ -88,17 +90,17 @@ export function buildStartingProfile(fp: FinancialProfile, today: string): Start
   const chose = (k: string) => fp.goal_choices.includes(k);
   if (fp.existing_debt > 0 && chose("utang")) {
     recommended = pick("utang", fp.existing_debt, "Melunasi utang dulu bikin pengeluaran bulananmu lebih ringan.");
-  } else if (fp.current_savings < 1_000_000) {
-    recommended = pick("rp1jt", 1_000_000, "Target kecil yang cepat tercapai, bagus untuk membangun kebiasaan.");
+  } else if (fp.current_savings < firstMilestone) {
+    recommended = pick("rp1jt", firstMilestone, "Target kecil yang cepat tercapai, bagus untuk membangun kebiasaan.");
   } else if (outgoing > 0 && (emergencyMonths ?? 0) < 3 && fp.emergency_fund_status !== "cukup") {
-    recommended = pick("darurat", outgoing * 3, `Setara 3 bulan pengeluaran dan cicilanmu (${formatRupiah(outgoing)} per bulan).`);
-  } else if (fp.current_savings < 10_000_000) {
-    recommended = pick("rp10jt", 10_000_000, "Langkah berikutnya setelah dana darurat aman.");
+    recommended = pick("darurat", outgoing * 3, `Setara 3 bulan pengeluaran dan cicilanmu (${formatMoney(outgoing)} per bulan).`);
+  } else if (fp.current_savings < secondMilestone) {
+    recommended = pick("rp10jt", secondMilestone, "Langkah berikutnya setelah dana darurat aman.");
   }
 
   const alsoChosen = fp.goal_choices
     .filter((k) => k !== recommended?.key)
-    .map((k) => (k.startsWith("lain:") ? k.slice(5) : (GOAL_TEMPLATES.find((t) => t.key === k)?.label ?? "")))
+    .map((k) => (k.startsWith("lain:") ? k.slice(5) : (goalTemplates().find((t) => t.key === k)?.label ?? "")))
     .filter(Boolean);
 
   const firstAction =
@@ -111,5 +113,5 @@ export function buildStartingProfile(fp: FinancialProfile, today: string): Start
 
 export function describeCompletion(goal: RecommendedGoal): string | null {
   if (!goal.monthly || !goal.completionDate) return null;
-  return `Dengan nabung ${formatRupiah(goal.monthly)} per bulan, tercapai sekitar ${formatMonthYear(goal.completionDate)}.`;
+  return `Dengan nabung ${formatMoney(goal.monthly)} per bulan, tercapai sekitar ${formatMonthYear(goal.completionDate)}.`;
 }

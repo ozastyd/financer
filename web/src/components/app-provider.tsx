@@ -2,7 +2,9 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { isCurrency } from "@/lib/currency";
 import { todayJakarta } from "@/lib/date";
+import { setMainCurrency } from "@/lib/money";
 import { AppError, type ErrorKind, toAppError } from "@/lib/errors";
 import { nativeApp } from "@/lib/native";
 import { createLocalAuth, createLocalStore } from "@/lib/store/local";
@@ -298,6 +300,12 @@ function AppState({ children, queryClient }: { children: ReactNode; queryClient:
     },
     [store, loadSessionData, queryClient],
   );
+
+  // Formatters read the main currency from lib/money. Set it before children render;
+  // browser only, so one request can't leak its currency into another on the server.
+  // Changing it later reloads the app, so components that don't read context still update.
+  // Signed out, onboarding sets it from the visitor's pick instead.
+  if (typeof window !== "undefined" && status !== "signed_out") setMainCurrency(isCurrency(data.userProfile?.currency) ? data.userProfile.currency : "IDR");
 
   const value = useMemo<AppContextValue>(
     () => ({

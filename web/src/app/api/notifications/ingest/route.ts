@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { type Resolved, resolveAmount } from "@/lib/convert";
 import { addPending, addSample, countNotificationRead, deviceByTokenHash, touchDevice } from "@/lib/db";
+import { FxUnavailable } from "@/lib/fx";
 import { fingerprintSource, occurredAt } from "@/lib/notifications/ingest";
 import { parseNotification, sourceOf } from "@/lib/notifications/parse";
 import { makeLimiter } from "@/lib/server";
@@ -50,10 +52,19 @@ export async function POST(req: Request) {
     if (!p) continue;
     read++;
     const at = occurredAt(n.postedAt);
+    // Indonesian bank and e-wallet notifications are in Rupiah; another main currency converts them.
+    let money: Resolved;
+    try {
+      money = await resolveAmount(device.user_id, { amount: p.amount, transaction_date: at.date, original_amount: p.amount, original_currency: "IDR" });
+    } catch (e) {
+      if (!(e instanceof FxUnavailable)) throw e;
+      console.warn("ingest: no rate yet, notification skipped");
+      continue;
+    }
     const isNew = addPending(device.user_id, {
       source: p.source,
       type: p.type,
-      amount: p.amount,
+      ...money,
       description: p.description.slice(0, 120),
       counterparty: p.counterparty?.slice(0, 80) ?? null,
       category_hint: p.categoryHint?.slice(0, 60) ?? null,
@@ -66,7 +77,7 @@ export async function POST(req: Request) {
     });
     if (isNew) {
       added++;
-      items.push({ source: p.source, type: p.type, amount: p.amount });
+      items.push({ source: p.source, type: p.type, amount: money.amount });
     }
   }
   return NextResponse.json({ received: parsed.data.notifications.length, read, added, items });
