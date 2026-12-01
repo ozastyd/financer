@@ -130,12 +130,8 @@ function TransactionDetail({ tx, onEdit, onDone }: { tx: Transaction; onEdit: ()
       await mutate((s) => s.deleteTransaction(tx.id));
       onDone();
       toast.success("Transaksi dihapus.", {
-        label: "Urungkan",
-        run: () => {
-          mutate((s) => s.addTransaction({ type, category_id, amount, ...original, description: description ?? "", transaction_date }))
-            .then(() => toast.success("Transaksi dikembalikan."))
-            .catch((e) => toast.error(toAppError(e).message));
-        },
+        run: () => mutate((s) => s.addTransaction({ type, category_id, amount, ...original, description: description ?? "", transaction_date })),
+        success: "Transaksi dikembalikan.",
       });
     } catch (e) {
       const err = toAppError(e);
@@ -335,12 +331,8 @@ function TransactionForm({
           transaction_time: edit.transaction_time ?? null,
         };
         toast.success("Perubahan tersimpan.", {
-          label: "Urungkan",
-          run: () => {
-            mutate((s) => s.updateTransaction(edit.id, before))
-              .then(() => toast.success("Perubahan dibatalkan."))
-              .catch((e) => toast.error(toAppError(e).message));
-          },
+          run: () => mutate((s) => s.updateTransaction(edit.id, before)),
+          success: "Perubahan dibatalkan.",
         });
         onDone();
       } else if (again) {

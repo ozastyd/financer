@@ -313,11 +313,9 @@ export default function ScanPage() {
       setTransaksiJump(latest, ids);
       toast.success(ids.length === 1 ? "Transaksi tersimpan." : `${ids.length} transaksi tersimpan.`, {
         label: "Batalkan",
-        run: () => {
-          void mutate(() => undoScanned(ids))
-            .then(() => toast.info("Dibatalkan, tidak ada yang disimpan."))
-            .catch(() => toast.error("Gagal membatalkan. Hapus manual dari daftar transaksi."));
-        },
+        run: () => mutate(() => undoScanned(ids)),
+        success: "Dibatalkan, tidak ada yang disimpan.",
+        error: "Gagal membatalkan. Hapus manual dari daftar transaksi.",
       });
       router.replace("/transaksi");
     } catch (e) {
