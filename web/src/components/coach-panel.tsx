@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Clock, Info, Plus, RotateCcw, Square } from "lucide-react";
+import { Clock, Info, Plus, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "@/components/app-provider";
 import { Spinner } from "@/components/ui/controls";
@@ -8,6 +8,7 @@ import { fallbackReply, suggestQuestions, summaryFromDashboard } from "@/lib/coa
 import AICitations from "@/components/kokonutui/ai-citations";
 import AIToolCalls, { type ToolCallItem } from "@/components/kokonutui/ai-tool-calls";
 import { LookupList } from "@/components/coach-lookup-list";
+import GradientChatInput from "@/components/ruixenui/gradient-chat-input";
 import {
   type CoachSource,
   type CoachStep,
@@ -235,45 +236,16 @@ export function CoachPanel({ onAddTx }: { onAddTx: () => void }) {
       <div className="sp" />
       {/* Stays at the bottom of the sheet while the conversation scrolls. */}
       <div className="coach-dock">
-        <form
-          className="row"
-          style={{ gap: 8 }}
-          onSubmit={(e) => {
-            e.preventDefault();
-            send(input);
-          }}
-        >
-          <input
-            className="inp"
-            type="text"
-            enterKeyHint="send"
-            aria-label="Tulis pertanyaan"
-            placeholder="Tanya soal uangmu…"
-            value={input}
-            maxLength={2000}
-            onChange={(e) => setInput(e.target.value)}
-          />
-          {loading ? (
-            // Separate elements (keys): if React reused the node, the tap that stops
-            // the answer would also submit the restored question again.
-            <button
-              key="stop"
-              className="ibtn coach-send stop"
-              type="button"
-              aria-label="Berhenti menjawab"
-              onClick={(e) => {
-                e.preventDefault();
-                cancel();
-              }}
-            >
-              <Square size={18} fill="currentColor" aria-hidden="true" />
-            </button>
-          ) : (
-            <button key="send" className="ibtn coach-send" type="submit" aria-label="Kirim" disabled={limited || !input.trim()}>
-              <ArrowRight size={20} aria-hidden="true" />
-            </button>
-          )}
-        </form>
+        <GradientChatInput
+          value={input}
+          onChange={setInput}
+          onSend={send}
+          loading={loading}
+          onStop={cancel}
+          disabled={limited}
+          active={messages.length > 0}
+          replies={messages.filter((m) => m.role === "assistant").length}
+        />
         <p className="s mut" style={{ textAlign: "center" }}>
           Edukasi finansial, bukan nasihat keuangan berlisensi.
         </p>
