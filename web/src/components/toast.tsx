@@ -1,31 +1,28 @@
 "use client";
 
-import { CircleAlert, CircleCheck, Info, X } from "lucide-react";
-import { prefersReducedMotion } from "@/lib/motion";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { CircleAlert } from "lucide-react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { Toaster, type ToastLines, type ToastOptions, type ToastTask, type ToastUndo, usePromiseToast } from "@/components/kokonutui/promise-toast";
+import { toAppError } from "@/lib/errors";
 
-// Result-of-an-action notifications (catalogue surface "Toast").
-// One toast at a time, the rest queue. Success and info hide by themselves;
-// errors stay until dismissed or acted on. Toasts never take focus.
+// Result-of-an-action notifications (catalogue surface "Toast"), drawn by the
+// Kokonut promise toast. Toasts stack; success and info leave by themselves;
+// an error leaves after a while unless it offers "Coba lagi". Any toast can be
+// swiped away. Undo runs inside the same toast ("Membatalkan…" → done).
+// Toasts never take focus.
 
-type Tone = "ok" | "info" | "err";
-
-interface ToastAction {
-  label: string;
-  run: () => void;
-}
-
-interface ToastItem {
-  id: number;
-  tone: Tone;
-  message: string;
-  action?: ToastAction;
-}
+export type { ToastLines, ToastUndo };
 
 interface ToastApi {
-  success: (message: string, action?: ToastAction) => void;
-  info: (message: string, action?: ToastAction) => void;
-  error: (message: string, action?: ToastAction) => void;
+  success: (message: ToastLines, undo?: ToastUndo) => void;
+  info: (message: ToastLines, undo?: ToastUndo) => void;
+  error: (message: ToastLines) => void;
+  /**
+   * Work the person waits on: "loading" while `task` runs, then `success` or
+   * `error` (with "Coba lagi", which runs `task` again).
+   */
+  promise: <T>(task: ToastTask<T>, options: ToastOptions<T>) => void;
+  /** Removes every toast. */
   dismiss: () => void;
 }
 
@@ -37,84 +34,28 @@ export function useToast(): ToastApi {
   return ctx;
 }
 
-const ICON = { ok: CircleCheck, info: Info, err: CircleAlert };
+/** An Undo that fails says why, in the app's words. */
+const undoFailed = (e: unknown): ToastLines => toAppError(e).message;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [queue, setQueue] = useState<ToastItem[]>([]);
-  const nextId = useRef(1);
-  const current = queue[0];
-
-  const push = useCallback((tone: Tone, message: string, action?: ToastAction) => {
-    setQueue((q) => {
-      // the same message twice in a row is one toast
-      if (q.length && q[q.length - 1].message === message) return q;
-      return [...q, { id: nextId.current++, tone, message, action }];
-    });
-  }, []);
-
-  // Let the current toast play its exit before the next one takes its place.
-  const [leaving, setLeaving] = useState(false);
-  const leavingRef = useRef(false);
-  const dismiss = useCallback(() => {
-    if (leavingRef.current) return;
-    leavingRef.current = true;
-    setLeaving(true);
-    window.setTimeout(
-      () => {
-        setQueue((q) => q.slice(1));
-        setLeaving(false);
-        leavingRef.current = false;
-      },
-      prefersReducedMotion() ? 0 : 200,
-    );
-  }, []);
-
-  useEffect(() => {
-    if (!current || current.tone === "err") return;
-    const t = window.setTimeout(dismiss, current.action ? 8000 : 4000);
-    return () => window.clearTimeout(t);
-  }, [current, dismiss]);
+  const toaster = usePromiseToast();
+  const { notify, show, clear } = toaster;
 
   const api = useMemo<ToastApi>(
     () => ({
-      success: (m, a) => push("ok", m, a),
-      info: (m, a) => push("info", m, a),
-      error: (m, a) => push("err", m, a),
-      dismiss,
+      success: (m, undo) => void notify("success", m, undo, undoFailed),
+      info: (m, undo) => void notify("info", m, undo, undoFailed),
+      error: (m) => void notify("error", m),
+      promise: (task, options) => void show(task, options),
+      dismiss: clear,
     }),
-    [push, dismiss],
+    [notify, show, clear],
   );
-
-  const Icon = current ? ICON[current.tone] : null;
 
   return (
     <ToastContext.Provider value={api}>
       {children}
-      <div className="toasts" aria-live="polite">
-        {current && Icon && (
-          <div key={current.id} className={`toast ${current.tone}${leaving ? " leaving" : ""}`} role={current.tone === "err" ? "alert" : "status"}>
-            <Icon size={20} aria-hidden="true" />
-            <span className="sp">{current.message}</span>
-            {current.action && (
-              <button
-                type="button"
-                className="act"
-                onClick={() => {
-                  dismiss();
-                  current.action?.run();
-                }}
-              >
-                {current.action.label}
-              </button>
-            )}
-            {(current.tone === "err" || !current.action) && (
-              <button type="button" className="x" aria-label="Tutup pesan" onClick={dismiss}>
-                <X size={16} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      <Toaster toaster={toaster} className="toasts" />
     </ToastContext.Provider>
   );
 }

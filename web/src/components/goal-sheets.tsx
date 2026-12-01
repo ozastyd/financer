@@ -357,12 +357,8 @@ function ContributionDetail({ goal, item, onEdit, onDone }: { goal: Goal; item: 
       if (spend) toast.success("Catatan pemakaian dihapus.");
       else
         toast.success(`${KIND_NAME[kind]} dihapus.`, {
-          label: "Urungkan",
-          run: () => {
-            mutate((s) => s.addContribution(goal.id, { kind, amount, note, contribution_date }))
-              .then(() => toast.success(`${KIND_NAME[kind]} dikembalikan.`))
-              .catch((e) => toast.error(toAppError(e).message));
-          },
+          run: () => mutate((s) => s.addContribution(goal.id, { kind, amount, note, contribution_date })),
+          success: `${KIND_NAME[kind]} dikembalikan.`,
         });
     } catch (e) {
       setError(failMessage(e, "Gagal menghapus. Coba lagi."));
@@ -476,12 +472,8 @@ function ContributionForm({ goal, kind, edit, onDirty, onDone }: { goal: Goal; k
         await mutate((s) => s.updateContribution(goal.id, edit.id, { amount, note: note.trim() || null, contribution_date: date }));
         onDone();
         toast.success("Perubahan tersimpan.", {
-          label: "Urungkan",
-          run: () => {
-            mutate((s) => s.updateContribution(goal.id, edit.id, before))
-              .then(() => toast.success("Perubahan dibatalkan."))
-              .catch((e) => toast.error(toAppError(e).message));
-          },
+          run: () => mutate((s) => s.updateContribution(goal.id, edit.id, before)),
+          success: "Perubahan dibatalkan.",
         });
       } catch (e) {
         setError(failMessage(e, SAVE_FAILED));
@@ -509,12 +501,8 @@ function ContributionForm({ goal, kind, edit, onDirty, onDone }: { goal: Goal; k
         message = record ? `Dipakai ${formatMoney(value)}, dicatat di Transaksi.` : `Dipakai ${formatMoney(value)}.`;
       }
       toast.success(message, {
-        label: "Urungkan",
-        run: () => {
-          mutate((s) => s.deleteContribution(goal.id, id))
-            .then(() => toast.success("Dibatalkan."))
-            .catch((e) => toast.error(toAppError(e).message));
-        },
+        run: () => mutate((s) => s.deleteContribution(goal.id, id)),
+        success: "Dibatalkan.",
       });
     } catch (e) {
       setError(failMessage(e, SAVE_FAILED));

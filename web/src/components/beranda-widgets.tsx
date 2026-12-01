@@ -771,11 +771,15 @@ export function BerandaWidgets({ period, periodName }: { period: Period; periodN
               className="lnk"
               type="button"
               style={{ minHeight: 44, alignSelf: "center" }}
-              onClick={async () => {
+              onClick={() => {
                 pending.current = null;
                 clearTimeout(saveTimer.current);
                 qc.setQueryData(LAYOUT_KEY, { layout: DEFAULT_LAYOUT, custom: false });
-                await api("/api/dashboard/layout", "DELETE").catch(() => toast.error("Gagal mengembalikan. Coba lagi."));
+                toast.promise(() => api("/api/dashboard/layout", "DELETE"), {
+                  loading: "Mengembalikan susunan…",
+                  success: "Beranda kembali ke susunan awal.",
+                  error: "Gagal mengembalikan.",
+                });
               }}
             >
               Kembalikan ke awal
