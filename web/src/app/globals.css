@@ -3350,23 +3350,18 @@ html {
 .try-ok .btn {
   width: 100%;
 }
-/* Coach composer: send, or stop while an answer is being written. */
-.coach-send {
-  width: 52px;
-  height: 52px;
-  flex: none;
-  border-radius: 14px;
-  background: var(--pri);
-  color: var(--onpri);
-  border-color: var(--pri);
+/* Coach composer (ruixenui gradient chat input): the card shows focus, not the field. */
+.gci-input:focus-visible {
+  outline: none;
 }
-.coach-send:disabled {
-  opacity: 0.6;
+.gci-card:has(.gci-input:focus-visible) {
+  outline: 2px solid var(--blu);
+  outline-offset: 2px;
 }
-.coach-send.stop {
-  background: var(--sf);
-  color: var(--ink);
-  border-color: var(--line);
+/* The disclaimer under the composer stays readable over the glow. */
+.coach-dock > p {
+  position: relative;
+  z-index: 2;
 }
 /* Profil (iPhone): add Financer to the Home Screen. */
 .install-row {
@@ -3456,6 +3451,8 @@ html {
   position: sticky;
   bottom: 0;
   z-index: 2;
+  /* The input's glow is tall; keep it inside the bar so the sheet can't scroll past its end. */
+  overflow: clip;
   display: flex;
   flex-direction: column;
   gap: 8px;
