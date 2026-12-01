@@ -8,6 +8,9 @@ import { categoryError } from "@/lib/rules";
 import { transactionInput } from "@/lib/schemas";
 import { dbError, requireUser } from "@/lib/server";
 
+/** A query parameter cut to a sane length (they are only ever compared or searched). */
+const capped = (v: string | null, max: number) => (v == null ? null : v.slice(0, max));
+
 /** One page of the user's transaction list, newest first. */
 export async function GET(req: NextRequest) {
   const auth = await requireUser();
@@ -21,10 +24,10 @@ export async function GET(req: NextRequest) {
     from,
     to,
     type: type === "income" || type === "expense" ? type : null,
-    query: q.get("query"),
-    cursorDate: q.get("cursor_date"),
-    cursorCreated: q.get("cursor_created"),
-    cursorId: q.get("cursor_id"),
+    query: capped(q.get("query"), 120),
+    cursorDate: capped(q.get("cursor_date"), 40),
+    cursorCreated: capped(q.get("cursor_created"), 40),
+    cursorId: capped(q.get("cursor_id"), 40),
     limit: Number(q.get("limit") ?? 30),
   });
   return NextResponse.json(rows);

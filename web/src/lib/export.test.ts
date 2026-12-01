@@ -14,4 +14,9 @@ describe("exportCsv", () => {
     const csv = exportCsv([{ ...row, kind: "Setoran tujuan", label: "Liburan", note: null, amount: 6740, original_amount: null, original_currency: null, fx_rate: null }], "MYR");
     expect(csv.trim().split("\r\n")[1]).toBe("2026-11-30,Setoran tujuan,Liburan,67.40,MYR,,,,");
   });
+  it("neutralises text cells a spreadsheet would run as a formula", () => {
+    const csv = exportCsv([{ ...row, label: "@SUM(A1)", note: "=HYPERLINK(\"http://x\")", amount: -5000, original_amount: null, original_currency: null, fx_rate: null }], "IDR");
+    const line = csv.trim().split("\r\n")[1];
+    expect(line).toBe(`2026-11-30,Pengeluaran,'@SUM(A1),-5000,IDR,,,,"'=HYPERLINK(""http://x"")"`);
+  });
 });

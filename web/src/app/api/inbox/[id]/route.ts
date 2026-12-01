@@ -57,6 +57,7 @@ export async function POST(req: Request, ctx: RouteContext<"/api/inbox/[id]">) {
       transaction_date: item.occurred_date,
       transaction_time: item.occurred_time,
     });
+    if (!transactionId) return bad("Item ini sudah dicek.", 409);
     return NextResponse.json({ ok: true, transaction_id: transactionId });
   } catch (e) {
     return dbError(e);

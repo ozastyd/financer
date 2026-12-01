@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { parseBody } from "@/lib/api";
 import { MIN_PASSWORD } from "@/lib/credentials";
-import { completePasswordReset, findPasswordReset } from "@/lib/db";
+import { consumePasswordReset } from "@/lib/db";
 import { hashPassword } from "@/lib/password";
 import { clientIp, makeLimiter } from "@/lib/server";
 import { setSessionCookie } from "@/lib/session-cookie";
@@ -23,11 +23,10 @@ export async function POST(req: Request) {
   const input = await parseBody(req, schema);
   if (input instanceof NextResponse) return input;
 
-  const uid = findPasswordReset(createHash("sha256").update(input.token).digest("hex"));
+  const uid = consumePasswordReset(createHash("sha256").update(input.token).digest("hex"), await hashPassword(input.password));
   if (!uid) {
     perAddress.hit(ip);
     return NextResponse.json({ error: "Tautan ini sudah kedaluwarsa atau sudah dipakai. Minta tautan baru." }, { status: 400 });
   }
-  completePasswordReset(uid, await hashPassword(input.password));
   return setSessionCookie(NextResponse.json({ ok: true }), uid);
 }

@@ -8,6 +8,7 @@ import { captureItems, captureReply } from "@/lib/notifications/capture";
 import { occurredAt } from "@/lib/notifications/ingest";
 import { ScanError, scanEnabled, scanImage } from "@/lib/scan";
 import { makeLimiter } from "@/lib/server";
+import { bodyTooLarge, sniffType } from "@/lib/upload";
 
 // Called by the "Catat ke Financer" iPhone shortcut (Back Tap or the share
 // sheet) with the device code as a bearer token and the screenshot as a form
@@ -16,7 +17,6 @@ import { makeLimiter } from "@/lib/server";
 // its notification.
 
 const MAX_BYTES = 10 * 1024 * 1024;
-const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
 const perDevice = makeLimiter(20, 60 * 60 * 1000);
 
 const text = (body: string, status = 200, headers?: Record<string, string>) =>
@@ -53,6 +53,7 @@ export async function POST(req: Request) {
   const wait = perDevice.blocked(device.id);
   if (wait) return text("Sudah banyak yang dikirim dalam sejam terakhir. Coba lagi nanti.", 429, { "retry-after": String(wait) });
 
+  if (bodyTooLarge(req, MAX_BYTES)) return text("Gambar terlalu besar.", 413);
   let image: Awaited<ReturnType<typeof readImage>>;
   try {
     image = await readImage(req);
@@ -64,8 +65,9 @@ export async function POST(req: Request) {
     return text("Gambar tidak terkirim. Coba lagi.", 400);
   }
   if (image.buf.length > MAX_BYTES) return text("Gambar terlalu besar.", 413);
-  if (image.type && !IMAGE_TYPES.has(image.type) && !/\.(jpe?g|png|webp|heic|heif)$/i.test(image.name)) {
-    log(req, 415, `not an image: ${image.type}`);
+  // Checked by its bytes, whatever the shortcut labelled it.
+  if (sniffType(image.buf) !== "image") {
+    log(req, 415, `not an image: ${image.type || "unlabelled"}`);
     return text("Yang dikirim bukan gambar.", 415);
   }
 

@@ -10,7 +10,8 @@ import { clientIp, dbError, makeLimiter } from "@/lib/server";
 import { authConfigured } from "@/lib/session";
 import { setSessionCookie } from "@/lib/session-cookie";
 
-// At most 10 new accounts per hour from one address.
+// At most 10 sign-up attempts per hour from one address, whether or not the
+// email is already taken (so the form can't be used to check who has an account).
 const signups = makeLimiter(10, 60 * 60 * 1000);
 
 // New users answer onboarding before they have an account; those answers
@@ -30,6 +31,7 @@ export async function POST(req: Request) {
   const wait = signups.blocked(ip);
   if (wait) return NextResponse.json({ error: "Terlalu banyak pendaftaran dari jaringan ini." }, { status: 429, headers: { "retry-after": String(wait) } });
 
+  signups.hit(ip);
   let uid: string | null;
   try {
     uid = createUser(input.email, await hashPassword(input.password), (id) => {
@@ -40,6 +42,5 @@ export async function POST(req: Request) {
     return dbError(e, "Gagal membuat akun. Coba lagi.");
   }
   if (!uid) return NextResponse.json({ error: "Email ini sudah terdaftar. Silakan masuk." }, { status: 409 });
-  signups.hit(ip);
   return setSessionCookie(NextResponse.json({ ok: true }, { status: 201 }), uid);
 }
