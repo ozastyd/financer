@@ -51,28 +51,13 @@ export function dbError(e: unknown, fallback?: string): NextResponse {
   return NextResponse.json({ error: status === 500 && fallback ? fallback : message }, { status });
 }
 
-/** The client's address as Cloudflare reports it (used for rate limits). */
+/**
+ * The client's address as Cloudflare reports it (used for rate limits). The
+ * server listens on 127.0.0.1 only, so every request comes through the tunnel
+ * and Cloudflare sets this header itself.
+ */
 export function clientIp(req: Request): string {
   return req.headers.get("cf-connecting-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
 }
 
-/** Sliding-window counter kept in memory (resets on restart). */
-export function makeLimiter(max: number, windowMs: number) {
-  const hits = new Map<string, number[]>();
-  return {
-    /** Seconds until key may try again, or 0 when under the limit. */
-    blocked(key: string): number {
-      const now = Date.now();
-      const recent = (hits.get(key) ?? []).filter((t) => now - t < windowMs);
-      hits.set(key, recent);
-      return recent.length >= max ? Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000)) : 0;
-    },
-    hit(key: string) {
-      const now = Date.now();
-      hits.set(key, [...(hits.get(key) ?? []).filter((t) => now - t < windowMs), now]);
-    },
-    clear(key: string) {
-      hits.delete(key);
-    },
-  };
-}
+export { makeLimiter } from "./limiter";

@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { DashboardArgs, DashboardRaw } from "./dashboard";
@@ -113,6 +113,7 @@ export function backupBeforeChange(label: string): string {
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "Z");
   const file = join(dir, `financer-${stamp}-${label.replace(/[^a-z0-9-]/gi, "").slice(0, 24)}.db`);
   db().prepare("vacuum into ?").run(file);
+  chmodSync(file, 0o600);
   const old = readdirSync(dir).filter((f) => f.endsWith(".db")).sort().reverse().slice(20);
   for (const f of old) rmSync(join(dir, f), { force: true });
   return file;
@@ -881,8 +882,12 @@ export function getPasswordHash(uid: string): string | undefined {
   return (one("select password_hash from users where id = ?", uid) as { password_hash: string } | undefined)?.password_hash;
 }
 
+/** Sets a new password; any reset link still open stops working. */
 export function setPasswordHash(uid: string, hash: string) {
-  db().prepare("update users set password_hash = ? where id = ?").run(hash, uid);
+  tx(() => {
+    db().prepare("update users set password_hash = ? where id = ?").run(hash, uid);
+    db().prepare("update password_resets set used_at = ? where user_id = ? and used_at is null").run(now(), uid);
+  });
 }
 
 export function createPasswordReset(uid: string, tokenHash: string, expiresAt: string) {
@@ -893,21 +898,23 @@ export function createPasswordReset(uid: string, tokenHash: string, expiresAt: s
   });
 }
 
-/** The account a valid, unused, unexpired reset token belongs to. */
-export function findPasswordReset(tokenHash: string): string | undefined {
-  const row = one("select user_id, expires_at, used_at from password_resets where token_hash = ?", tokenHash) as
-    | { user_id: string; expires_at: string; used_at: string | null }
-    | undefined;
-  if (!row || row.used_at || row.expires_at < now()) return undefined;
-  return row.user_id;
-}
-
-/** Sets the new password and uses up every reset link of the account. */
-export function completePasswordReset(uid: string, hash: string) {
+/**
+ * Uses up a valid, unexpired reset link and sets the new password, in one
+ * step so the same link can't work twice. Returns the account, or undefined.
+ */
+export function consumePasswordReset(tokenHash: string, hash: string): string | undefined {
+  const t = now();
+  let uid: string | undefined;
   tx(() => {
-    setPasswordHash(uid, hash);
-    db().prepare("update password_resets set used_at = ? where user_id = ? and used_at is null").run(now(), uid);
+    const row = db()
+      .prepare("update password_resets set used_at = ? where token_hash = ? and used_at is null and expires_at >= ? returning user_id")
+      .get(t, tokenHash, t) as { user_id: string } | undefined;
+    if (!row) return;
+    uid = row.user_id;
+    db().prepare("update users set password_hash = ? where id = ?").run(hash, uid);
+    db().prepare("update password_resets set used_at = ? where user_id = ? and used_at is null").run(t, uid);
   });
+  return uid;
 }
 
 /** Deletes the account; every table cascades from users. */
@@ -967,9 +974,21 @@ export interface DeviceRow {
   last_seen_at: string | null;
 }
 
+/** Most phones one account can have connected; connecting another drops the least recently used. */
+export const MAX_DEVICES = 10;
+
 export function createDevice(uid: string, tokenHash: string, label: string | null): string {
   const id = newId();
-  db().prepare("insert into device_tokens (id, user_id, token_hash, label) values (?, ?, ?, ?)").run(id, uid, tokenHash, label);
+  tx(() => {
+    db()
+      .prepare(
+        `delete from device_tokens where id in (
+           select id from device_tokens where user_id = ?
+           order by coalesce(last_seen_at, created_at) desc, created_at desc limit -1 offset ?)`,
+      )
+      .run(uid, MAX_DEVICES - 1);
+    db().prepare("insert into device_tokens (id, user_id, token_hash, label) values (?, ?, ?, ?)").run(id, uid, tokenHash, label);
+  });
   return id;
 }
 
@@ -1012,7 +1031,11 @@ export interface PendingRow {
 }
 
 /** Adds a read notification to the inbox; false when the same one was already added. */
+/** Most items "Perlu dicek" holds at once; more are not added until some are checked. */
+export const MAX_PENDING = 500;
+
 export function addPending(uid: string, p: Omit<PendingRow, "id" | "created_at"> & { raw_title: string | null; fingerprint: string }): boolean {
+  if (countPending(uid) >= MAX_PENDING) return false;
   const r = db()
     .prepare(
       `insert or ignore into pending_transactions
@@ -1071,13 +1094,18 @@ export function acceptPending(
     original_currency?: string | null;
     fx_rate?: number | null;
   },
-): string {
+): string | null {
   const txId = newId();
-  tx(() => {
+  return tx(() => {
+    // Claim the item first: a second accept of the same item finds nothing to claim.
+    const claimed = db()
+      .prepare("update pending_transactions set status = 'accepted', raw_text = null, raw_title = null where id = ? and user_id = ? and status = 'pending'")
+      .run(id, uid).changes;
+    if (!claimed) return null;
     insertOwned("transactions", uid, { id: txId, ...record });
-    db().prepare("update pending_transactions set status = 'accepted', transaction_id = ?, raw_text = null, raw_title = null where id = ? and user_id = ?").run(txId, id, uid);
+    db().prepare("update pending_transactions set transaction_id = ? where id = ? and user_id = ?").run(txId, id, uid);
+    return txId;
   });
-  return txId;
 }
 
 export function dismissPending(uid: string, id: string): number {

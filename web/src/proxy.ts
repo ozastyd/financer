@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { crossSiteWrite, httpsRedirect } from "@/lib/request-guard";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 
 // Each person has their own account (email + password) created on /masuk.
@@ -30,6 +31,10 @@ const APP_PREFIXES = ["/beranda", "/transaksi", "/tujuan", "/coach", "/profil", 
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  const secure = httpsRedirect(request.url, request.headers, process.env.APP_URL || undefined);
+  if (secure) return NextResponse.redirect(secure, 308);
+  // Another site can't make a signed-in browser change anything here (or sign it in to another account).
+  if (crossSiteWrite(request.method, pathname, request.headers)) return NextResponse.json({ error: "Permintaan ditolak." }, { status: 403 });
   const signedIn = Boolean(await verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value));
 
   const go = (path: string, search = "") => {

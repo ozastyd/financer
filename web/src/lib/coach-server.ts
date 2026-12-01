@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { type FinancialSummary, suggestQuestions, summaryFromDashboard } from "./coach";
+import { makeLimiter } from "./limiter";
 import { formatShortMoney } from "./money";
 import { dashboardArgs, parseDashboard } from "./dashboard";
 import { startOfMonth, todayJakarta } from "./date";
@@ -109,6 +110,8 @@ async function ask(model: string, summary: FinancialSummary): Promise<string[] |
 // Kept per user until their figures change (a new record, goal or profile edit) or half a day passes.
 const cache = new Map<string, { key: string; at: number; questions: string[]; source: "ai" | "rules" }>();
 const inflight = new Map<string, Promise<{ questions: string[]; source: "ai" | "rules" }>>();
+// Fresh AI suggestions per user per hour; past this the rule-based ones are shown.
+const freshPerUser = makeLimiter(30, 60 * 60 * 1000);
 
 /** Three questions for the Coach's empty state, written by the AI from the user's own figures. */
 export async function coachSuggestions(uid: string, summary: FinancialSummary): Promise<{ questions: string[]; source: "ai" | "rules" }> {
@@ -117,6 +120,8 @@ export async function coachSuggestions(uid: string, summary: FinancialSummary): 
   if (hit && hit.key === key && Date.now() - hit.at < TTL_MS) return { questions: hit.questions, source: hit.source };
   const running = inflight.get(uid);
   if (running) return running;
+  if (freshPerUser.blocked(uid)) return { questions: suggestQuestions(summary), source: "rules" };
+  freshPerUser.hit(uid);
 
   const work = (async () => {
     let questions: string[] | null = null;

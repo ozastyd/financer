@@ -20,6 +20,8 @@ const MAX_SIDE = 1280;
 /** Chars of statement text per request (stays well inside the free tier's tokens per minute). */
 const TEXT_CHUNK = 4500;
 const MAX_TEXT = 40_000;
+/** Longer PDFs are refused before their text is read (a statement is a few pages). */
+const MAX_PDF_PAGES = 60;
 
 export class ScanError extends Error {
   constructor(
@@ -269,9 +271,11 @@ export async function scanPdf(file: Buffer, password: string | undefined, catego
   let text: string;
   try {
     const pdf = await getDocumentProxy(new Uint8Array(file), { password });
+    if (pdf.numPages > MAX_PDF_PAGES) throw new ScanError("too_big", `PDF ini terlalu panjang (maksimal ${MAX_PDF_PAGES} halaman). Unggah bagian bulan yang perlu saja.`);
     const out = await extractText(pdf, { mergePages: true });
     text = Array.isArray(out.text) ? out.text.join("\n") : out.text;
   } catch (e) {
+    if (e instanceof ScanError) throw e;
     const name = (e as { name?: string })?.name ?? "";
     if (name === "PasswordException") {
       throw new ScanError("password", password ? "Kata sandi PDF salah." : "PDF ini dikunci kata sandi.");

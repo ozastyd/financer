@@ -32,7 +32,7 @@ export async function webSearch(query: string, numResults = 4): Promise<SearchRe
   const data = (await res.json()) as {
     results?: { title?: string | null; url: string; publishedDate?: string | null; text?: string | null }[];
   };
-  return (data.results ?? []).map((r) => ({
+  return (data.results ?? []).filter((r) => /^https?:\/\//i.test(r.url ?? "")).map((r) => ({
     title: (r.title ?? r.url).trim(),
     url: r.url,
     published: r.publishedDate ? r.publishedDate.slice(0, 10) : null,

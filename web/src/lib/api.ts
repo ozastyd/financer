@@ -6,6 +6,10 @@ import { firstError } from "./schemas";
 
 /** Parses a JSON body with a Zod schema, or returns a 400 response. */
 export async function parseBody<S extends z.ZodType>(req: Request, schema: S): Promise<z.infer<S> | NextResponse> {
+  // Only JSON: a plain cross-site HTML form can send text/plain but not application/json.
+  if (!/^application\/json\b/i.test(req.headers.get("content-type") ?? "")) {
+    return NextResponse.json({ error: "Format data tidak valid." }, { status: 415 });
+  }
   let raw: unknown;
   try {
     raw = await req.json();

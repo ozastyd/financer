@@ -495,7 +495,7 @@ export default function AICitations({
                     <li key={source.id}>
                       <a
                         className="group/source flex min-h-11 items-center gap-2.5 rounded-lg px-1 py-1.5 transition-colors duration-150 hover:bg-[color-mix(in_srgb,var(--sf2)_55%,transparent)]"
-                        href={source.url}
+                        href={/^https?:\/\//i.test(source.url) ? source.url : undefined}
                         onBlur={() => setHoveredSource(null)}
                         onFocus={() => setHoveredSource(source.id)}
                         onPointerEnter={() => setHoveredSource(source.id)}

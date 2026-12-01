@@ -13,7 +13,9 @@ export interface ExportLine {
 }
 
 const cell = (v: string | number | null) => {
-  const s = v == null ? "" : String(v);
+  // Text a spreadsheet would run as a formula (descriptions can come from bank
+  // notifications or receipts) gets a leading apostrophe; numbers stay numbers.
+  const s = v == null ? "" : typeof v === "string" && /^[=+\-@\t\r]/.test(v) && !/^-?\d+(\.\d+)?$/.test(v) ? `'${v}` : String(v);
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 

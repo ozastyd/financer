@@ -12,16 +12,14 @@ const RESET_MINUTES = 30;
 const perEmail = makeLimiter(3, 60 * 60 * 1000);
 const perAddress = makeLimiter(10, 60 * 60 * 1000);
 
-/** Public origin for links in emails: APP_URL, else the host the request came in on. */
-function origin(req: Request): string {
-  if (process.env.APP_URL) return process.env.APP_URL.replace(/\/+$/, "");
-  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? "financer.my.id";
-  const proto = req.headers.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
-  return `${proto}://${host}`;
+/** Public origin for links in emails. Never taken from the request, so a forged Host header can't redirect the link. */
+function origin(): string {
+  return (process.env.APP_URL || "https://financer.my.id").replace(/\/+$/, "");
 }
 
-// The answer is the same whether or not the email has an account, so the
-// form can't be used to find out who uses Financer.
+// The answer is the same, and just as quick, whether or not the email has an
+// account, so the form can't be used to find out who uses Financer. The email
+// is sent after replying; a failure is only logged.
 const SENT = { ok: true };
 
 export async function POST(req: Request) {
@@ -41,11 +39,8 @@ export async function POST(req: Request) {
   const token = randomBytes(32).toString("base64url");
   const hash = createHash("sha256").update(token).digest("hex");
   createPasswordReset(user.id, hash, new Date(Date.now() + RESET_MINUTES * 60_000).toISOString());
-  try {
-    await sendMail(resetMail(user.email, `${origin(req)}/atur-sandi?token=${token}`, RESET_MINUTES));
-  } catch (e) {
-    console.error(e instanceof Error ? e.message : e);
-    return NextResponse.json({ error: "Email gagal dikirim. Coba lagi sebentar lagi." }, { status: 502 });
-  }
+  sendMail(resetMail(user.email, `${origin()}/atur-sandi?token=${token}`, RESET_MINUTES)).catch((e: unknown) => {
+    console.error("password reset mail failed:", e instanceof Error ? e.message : e);
+  });
   return NextResponse.json(SENT);
 }

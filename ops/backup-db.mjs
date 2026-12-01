@@ -7,7 +7,7 @@
 //   copy off this machine (e.g. an rclone or scp command). Not set = local only.
 // Run by systemd (ops/financer-backup.timer). Usage: node backup-db.mjs
 import { execFileSync } from "node:child_process";
-import { createReadStream, createWriteStream, mkdirSync, readdirSync, rmSync, statSync, copyFileSync } from "node:fs";
+import { chmodSync, createReadStream, createWriteStream, mkdirSync, readdirSync, rmSync, statSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
@@ -25,6 +25,7 @@ const raw = join(daily, `financer-${stamp}.db`);
 const src = new DatabaseSync(DB, { readOnly: true });
 src.prepare("vacuum into ?").run(raw);
 src.close();
+chmodSync(raw, 0o600);
 
 // Sanity check before keeping it: the copy opens and passes an integrity check.
 const check = new DatabaseSync(raw, { readOnly: true });
@@ -39,7 +40,11 @@ if (Object.values(ok)[0] !== "ok") {
 const gz = `${raw}.gz`;
 await pipeline(createReadStream(raw), createGzip({ level: 9 }), createWriteStream(gz, { mode: 0o600 }));
 rmSync(raw);
-if (new Date().getUTCDay() === 0) copyFileSync(gz, join(weekly, `financer-${stamp}.db.gz`));
+if (new Date().getUTCDay() === 0) {
+  const week = join(weekly, `financer-${stamp}.db.gz`);
+  copyFileSync(gz, week);
+  chmodSync(week, 0o600);
+}
 
 const prune = (dir, keep) =>
   readdirSync(dir)

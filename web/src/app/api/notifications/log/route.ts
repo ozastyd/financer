@@ -1,3 +1,4 @@
+import { UUID_RE } from "@/lib/api";
 import { NextResponse } from "next/server";
 import { addDays, todayJakarta } from "@/lib/date";
 import { hideFromHistory, notificationHistory, notificationReads } from "@/lib/db";
@@ -23,7 +24,7 @@ export async function DELETE(req: Request) {
   const auth = await requireUser();
   if (auth instanceof NextResponse) return auth;
   const id = new URL(req.url).searchParams.get("id") ?? "";
-  if (!id || id.length > 64) return NextResponse.json({ error: "Data tidak valid." }, { status: 400 });
+  if (!UUID_RE.test(id)) return NextResponse.json({ error: "Data tidak valid." }, { status: 400 });
   hideFromHistory(auth.uid, id);
   return NextResponse.json({ ok: true });
 }
