@@ -21,7 +21,7 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-hook-form": "^7.92.0",
-    "recharts": "^3.10.1",
+    "recharts": "^3.11.2",
     "server-only": "^0.0.1",
     "tailwind-merge": "^3.7.1",
     "unpdf": "^1.9.1",
